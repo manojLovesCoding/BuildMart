@@ -1,0 +1,477 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Prisma CLI Commands Documentation</title>
+
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: Arial, sans-serif;
+      background: #f4f6fa;
+      color: #253047;
+      line-height: 1.7;
+    }
+
+    header {
+      background: #172033;
+      color: white;
+      padding: 40px 20px;
+      text-align: center;
+    }
+
+    header h1 {
+      margin-bottom: 10px;
+      font-size: 32px;
+    }
+
+    header p {
+      color: #cbd5e1;
+    }
+
+    .container {
+      max-width: 900px;
+      margin: 30px auto;
+      padding: 0 20px;
+    }
+
+    .intro, .step, .workflow {
+      background: white;
+      padding: 25px;
+      margin-bottom: 22px;
+      border-radius: 10px;
+      box-shadow: 0 2px 8px #0000000d;
+    }
+
+    h2 {
+      color: #2563eb;
+      margin-bottom: 15px;
+    }
+
+    h3 {
+      margin: 18px 0 8px;
+    }
+
+    p {
+      margin-bottom: 12px;
+    }
+
+    ul {
+      margin: 10px 0 15px 22px;
+    }
+
+    li {
+      margin-bottom: 6px;
+    }
+
+    pre {
+      background: #172033;
+      color: #e2e8f0;
+      padding: 16px;
+      border-radius: 7px;
+      overflow-x: auto;
+      margin: 12px 0;
+      font-size: 14px;
+    }
+
+    code {
+      font-family: Consolas, monospace;
+    }
+
+    .command {
+      color: #4ade80;
+      font-weight: bold;
+    }
+
+    .note {
+      background: #eff6ff;
+      border-left: 4px solid #2563eb;
+      padding: 12px;
+      margin-top: 15px;
+    }
+
+    .success {
+      background: #ecfdf5;
+      border-left: 4px solid #16a34a;
+      padding: 12px;
+      margin-top: 12px;
+    }
+
+    .workflow-item {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 8px;
+      padding: 15px;
+      margin: 12px 0;
+      text-align: center;
+    }
+
+    .arrow {
+      text-align: center;
+      color: #2563eb;
+      font-size: 22px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 15px;
+    }
+
+    th, td {
+      padding: 12px;
+      text-align: left;
+      border: 1px solid #ddd;
+    }
+
+    th {
+      background: #172033;
+      color: white;
+    }
+
+    tr:nth-child(even) {
+      background: #f8fafc;
+    }
+
+    footer {
+      text-align: center;
+      background: #172033;
+      color: white;
+      padding: 20px;
+      margin-top: 30px;
+    }
+
+    @media (max-width: 600px) {
+      header h1 {
+        font-size: 25px;
+      }
+
+      .step, .intro, .workflow {
+        padding: 18px;
+      }
+
+      table {
+        font-size: 13px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+<header>
+  <h1>Prisma CLI Commands</h1>
+  <p>Complete Beginner-Friendly Documentation</p>
+</header>
+
+<div class="container">
+
+  <!-- Introduction -->
+  <section class="intro">
+    <h2>1. What is Prisma?</h2>
+
+    <p>
+      Prisma is an ORM (Object Relational Mapping) tool.
+      It helps Node.js applications communicate with databases
+      without writing SQL queries manually for every operation.
+    </p>
+
+    <p><strong>Example technology stack:</strong></p>
+
+    <ul>
+      <li>Node.js - Backend runtime</li>
+      <li>Prisma - ORM tool</li>
+      <li>PostgreSQL - Database</li>
+      <li>Neon - Cloud PostgreSQL hosting</li>
+    </ul>
+
+    <div class="note">
+      <strong>Remember:</strong>
+      schema.prisma is the blueprint of your database.
+    </div>
+  </section>
+
+  <!-- Step 1 -->
+  <section class="step">
+    <h2>Step 1 - Format Prisma Schema</h2>
+
+    <pre><code class="command">npx prisma format</code></pre>
+
+    <h3>What does it do?</h3>
+
+    <p>
+      Automatically formats the schema.prisma file.
+      It fixes indentation, spacing and alignment.
+    </p>
+
+    <h3>Example</h3>
+
+    <p>Before formatting:</p>
+
+    <pre><code>model User{
+id Int @id @default(autoincrement())
+name String
+email String @unique
+}</code></pre>
+
+    <p>After formatting:</p>
+
+    <pre><code>model User {
+  id    Int    @id @default(autoincrement())
+  name  String
+  email String @unique
+}</code></pre>
+
+    <div class="success">
+      <strong>In simple words:</strong>
+      Makes the Prisma schema clean and readable.
+    </div>
+  </section>
+
+  <!-- Step 2 -->
+  <section class="step">
+    <h2>Step 2 - Validate Schema</h2>
+
+    <pre><code class="command">npx prisma validate</code></pre>
+
+    <h3>What does it do?</h3>
+
+    <p>
+      Checks whether the Prisma schema is valid
+      and identifies schema configuration or syntax errors.
+    </p>
+
+    <h3>It checks:</h3>
+
+    <ul>
+      <li>Correct model syntax</li>
+      <li>Valid field types</li>
+      <li>Correct relationships</li>
+      <li>Database configuration</li>
+    </ul>
+
+    <h3>Expected output</h3>
+
+    <pre><code>The schema at prisma/schema.prisma is valid 🚀</code></pre>
+
+    <div class="success">
+      <strong>In simple words:</strong>
+      Checks whether your database blueprint has errors.
+    </div>
+  </section>
+
+  <!-- Step 3 -->
+  <section class="step">
+    <h2>Step 3 - Create Database Tables</h2>
+
+    <pre><code class="command">npx prisma migrate dev --name init</code></pre>
+
+    <h3>What does it do?</h3>
+
+    <p>
+      Creates a migration based on your Prisma schema
+      and applies the database changes to PostgreSQL.
+    </p>
+
+    <h3>Example Prisma Model</h3>
+
+    <pre><code>model User {
+  id    Int    @id @default(autoincrement())
+  name  String
+  email String @unique
+}</code></pre>
+
+    <h3>What happens?</h3>
+
+    <ul>
+      <li>Prisma reads the schema.</li>
+      <li>Generates the required SQL migration.</li>
+      <li>Creates the migration folder.</li>
+      <li>Applies the changes to your database.</li>
+    </ul>
+
+    <h3>What does --name init mean?</h3>
+
+    <p>
+      It gives the migration a name.
+      Here, init means initial database migration.
+    </p>
+
+    <div class="note">
+      <strong>Important:</strong>
+      This command creates actual database tables
+      in your connected PostgreSQL database.
+    </div>
+
+    <div class="success">
+      <strong>In simple words:</strong>
+      Builds the actual database tables using your schema.
+    </div>
+  </section>
+
+  <!-- Step 4 -->
+  <section class="step">
+    <h2>Step 4 - Generate Prisma Client</h2>
+
+    <pre><code class="command">npx prisma generate</code></pre>
+
+    <h3>What does it do?</h3>
+
+    <p>
+      Generates Prisma Client, which allows your
+      Node.js application to communicate with the database.
+    </p>
+
+    <h3>Example: Fetch users</h3>
+
+    <pre><code>const users = await prisma.user.findMany();</code></pre>
+
+    <h3>Example: Create a user</h3>
+
+    <pre><code>const user = await prisma.user.create({
+  data: {
+    name: "John",
+    email: "john@gmail.com"
+  }
+});</code></pre>
+
+    <div class="success">
+      <strong>In simple words:</strong>
+      Generates the JavaScript/TypeScript database client.
+    </div>
+  </section>
+
+  <!-- Step 5 -->
+  <section class="step">
+    <h2>Step 5 - Visualize Your Database</h2>
+
+    <pre><code class="command">npx prisma studio</code></pre>
+
+    <h3>What does it do?</h3>
+
+    <p>
+      Opens Prisma Studio, a graphical interface
+      that allows you to view and manage database records.
+    </p>
+
+    <h3>What can you do?</h3>
+
+    <ul>
+      <li>View database tables</li>
+      <li>View existing records</li>
+      <li>Add new records</li>
+      <li>Edit records</li>
+      <li>Delete records</li>
+    </ul>
+
+    <h3>Local URL</h3>
+
+    <pre><code>http://localhost:5555</code></pre>
+
+    <div class="success">
+      <strong>In simple words:</strong>
+      Lets you manage your database visually without
+      writing SQL queries.
+    </div>
+  </section>
+
+  <!-- Workflow -->
+  <section class="workflow">
+    <h2>Complete Prisma Workflow</h2>
+
+    <div class="workflow-item">
+      <strong>Step 1: prisma format</strong>
+      <p>Format your schema</p>
+    </div>
+
+    <div class="arrow">↓</div>
+
+    <div class="workflow-item">
+      <strong>Step 2: prisma validate</strong>
+      <p>Check your schema</p>
+    </div>
+
+    <div class="arrow">↓</div>
+
+    <div class="workflow-item">
+      <strong>Step 3: prisma migrate dev</strong>
+      <p>Create and apply database tables</p>
+    </div>
+
+    <div class="arrow">↓</div>
+
+    <div class="workflow-item">
+      <strong>Step 4: prisma generate</strong>
+      <p>Generate Prisma Client</p>
+    </div>
+
+    <div class="arrow">↓</div>
+
+    <div class="workflow-item">
+      <strong>Step 5: prisma studio</strong>
+      <p>View and manage database records</p>
+    </div>
+  </section>
+
+  <!-- Revision -->
+  <section class="intro">
+    <h2>Quick Revision</h2>
+
+    <table>
+      <tr>
+        <th>Command</th>
+        <th>Purpose</th>
+      </tr>
+
+      <tr>
+        <td>prisma format</td>
+        <td>Format schema</td>
+      </tr>
+
+      <tr>
+        <td>prisma validate</td>
+        <td>Validate schema</td>
+      </tr>
+
+      <tr>
+        <td>prisma migrate dev</td>
+        <td>Create database tables</td>
+      </tr>
+
+      <tr>
+        <td>prisma generate</td>
+        <td>Generate Prisma Client</td>
+      </tr>
+
+      <tr>
+        <td>prisma studio</td>
+        <td>View database visually</td>
+      </tr>
+    </table>
+
+    <div class="note">
+      <strong>Final Concept:</strong>
+      <ul>
+        <li>Schema = Database blueprint</li>
+        <li>Migrate = Build database tables</li>
+        <li>Prisma Client = Connect application to database</li>
+        <li>Studio = Visual database management</li>
+      </ul>
+    </div>
+  </section>
+
+</div>
+
+<footer>
+  <p>Prisma CLI Documentation | Beginner Learning Notes</p>
+</footer>
+
+</body>
+</html>
