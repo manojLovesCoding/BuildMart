@@ -3,6 +3,8 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import authRoutes from "./routes/auth.routes.js";
+import addressRoutes from "./routes/address.routes.js";
+import profileRoutes from "./routes/profile.routes.js";
 const app = express();
 app.use(helmet());
 app.use(cors({
@@ -21,4 +23,8 @@ app.get("/api/health", (_req, res) => {
 });
 // Authentication routes
 app.use("/api/auth", authRoutes);
+// Customer profile routes
+app.use("/api/profile", profileRoutes);
+// Customer address routes
+app.use("/api/addresses", addressRoutes);
 export default app;
