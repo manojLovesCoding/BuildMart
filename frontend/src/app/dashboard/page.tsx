@@ -40,16 +40,22 @@ function CustomerDashboardContent() {
       title: "My Orders",
       description: "View and track your purchases.",
       icon: Package,
+      href: null,
+      status: "Coming soon",
     },
     {
       title: "My Addresses",
       description: "Manage your delivery addresses.",
       icon: MapPin,
+      href: "/addresses",
+      status: "Manage",
     },
     {
       title: "My Profile",
       description: "Manage your personal information.",
       icon: UserRound,
+      href: "/profile",
+      status: "View profile",
     },
   ];
 
@@ -62,6 +68,7 @@ function CustomerDashboardContent() {
             <div className="rounded-xl bg-orange-600 p-2 text-white">
               <ShoppingBag size={23} />
             </div>
+
             <span className="text-2xl font-extrabold tracking-tight text-gray-900">
               Build<span className="text-orange-600">Mart</span>
             </span>
@@ -128,17 +135,20 @@ function CustomerDashboardContent() {
             <h2 className="text-xl font-bold text-gray-900">
               Account overview
             </h2>
+
             <p className="mt-1 text-sm text-gray-500">
               Your BuildMart account information.
             </p>
           </div>
 
           <div className="grid gap-5 md:grid-cols-2">
+            {/* Personal details */}
             <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
               <div className="flex items-center gap-3">
                 <div className="rounded-xl bg-orange-50 p-3 text-orange-600">
                   <UserRound size={22} />
                 </div>
+
                 <div>
                   <h3 className="font-bold text-gray-900">Personal details</h3>
                   <p className="text-xs text-gray-500">
@@ -169,11 +179,13 @@ function CustomerDashboardContent() {
               </div>
             </div>
 
+            {/* Account status */}
             <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
               <div className="flex items-center gap-3">
                 <div className="rounded-xl bg-green-50 p-3 text-green-600">
                   <ShieldCheck size={22} />
                 </div>
+
                 <div>
                   <h3 className="font-bold text-gray-900">Account status</h3>
                   <p className="text-xs text-gray-500">
@@ -206,6 +218,7 @@ function CustomerDashboardContent() {
         <section className="mt-9">
           <div className="mb-5">
             <h2 className="text-xl font-bold text-gray-900">Your account</h2>
+
             <p className="mt-1 text-sm text-gray-500">
               Manage your shopping activities.
             </p>
@@ -215,17 +228,21 @@ function CustomerDashboardContent() {
             {dashboardCards.map((card) => {
               const Icon = card.icon;
 
-              return (
-                <div
-                  key={card.title}
-                  className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm"
-                >
+              const cardContent = (
+                <>
                   <div className="flex items-center justify-between">
-                    <div className="rounded-xl bg-orange-50 p-3 text-orange-600">
+                    <div className="rounded-xl bg-orange-50 p-3 text-orange-600 transition group-hover:bg-orange-100">
                       <Icon size={23} />
                     </div>
-                    <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-500">
-                      Coming soon
+
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-medium ${
+                        card.href
+                          ? "bg-orange-50 text-orange-700"
+                          : "bg-gray-100 text-gray-500"
+                      }`}
+                    >
+                      {card.status}
                     </span>
                   </div>
 
@@ -234,6 +251,33 @@ function CustomerDashboardContent() {
                   <p className="mt-2 text-sm text-gray-500">
                     {card.description}
                   </p>
+
+                  {card.href && (
+                    <div className="mt-5 flex items-center gap-2 text-sm font-semibold text-orange-600">
+                      Open
+                      <ArrowRight
+                        size={16}
+                        className="transition-transform group-hover:translate-x-1"
+                      />
+                    </div>
+                  )}
+                </>
+              );
+
+              return card.href ? (
+                <Link
+                  key={card.title}
+                  href={card.href}
+                  className="group rounded-2xl border border-gray-200 bg-white p-6 shadow-sm transition duration-200 hover:-translate-y-1 hover:border-orange-200 hover:shadow-md"
+                >
+                  {cardContent}
+                </Link>
+              ) : (
+                <div
+                  key={card.title}
+                  className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm"
+                >
+                  {cardContent}
                 </div>
               );
             })}
@@ -246,10 +290,12 @@ function CustomerDashboardContent() {
             <div className="rounded-xl bg-white p-3 text-orange-600">
               <ShoppingCart size={25} />
             </div>
+
             <div>
               <h3 className="font-bold text-gray-900">
                 Ready for your next project?
               </h3>
+
               <p className="mt-1 text-sm text-gray-600">
                 Browse our collection of building materials.
               </p>
