@@ -1,11 +1,15 @@
+
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
+
 import authRoutes from "./routes/auth.routes.js";
 import addressRoutes from "./routes/address.routes.js";
 import profileRoutes from "./routes/profile.routes.js";
 import orderRoutes from "./routes/order.routes.js";
+import categoryRoutes from "./routes/category.routes.js";
+import productRoutes from "./routes/product.routes.js";
 
 const app = express();
 
@@ -41,5 +45,11 @@ app.use("/api/addresses", addressRoutes);
 
 // Customer order routes
 app.use("/api/orders", orderRoutes);
+
+// Public category routes
+app.use("/api/categories", categoryRoutes);
+
+// Public product routes
+app.use("/api/products", productRoutes);
 
 export default app;
