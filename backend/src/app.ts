@@ -5,6 +5,7 @@ import helmet from "helmet";
 import authRoutes from "./routes/auth.routes.js";
 import addressRoutes from "./routes/address.routes.js";
 import profileRoutes from "./routes/profile.routes.js";
+import orderRoutes from "./routes/order.routes.js";
 
 const app = express();
 
@@ -37,5 +38,8 @@ app.use("/api/profile", profileRoutes);
 
 // Customer address routes
 app.use("/api/addresses", addressRoutes);
+
+// Customer order routes
+app.use("/api/orders", orderRoutes);
 
 export default app;

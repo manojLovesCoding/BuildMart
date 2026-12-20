@@ -37,12 +37,12 @@ function CustomerDashboardContent() {
 
   const dashboardCards = [
     {
-      title: "My Orders",
-      description: "View and track your purchases.",
-      icon: Package,
-      href: null,
-      status: "Coming soon",
-    },
+  title: "My Orders",
+  description: "View and track your purchases.",
+  icon: Package,
+  href: "/orders",
+  status: "View orders",
+},
     {
       title: "My Addresses",
       description: "Manage your delivery addresses.",
