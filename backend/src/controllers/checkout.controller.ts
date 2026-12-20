@@ -85,6 +85,11 @@ export const createCheckout = async (req: Request, res: Response) => {
               product: {
                 include: {
                   inventory: true,
+                  category: {
+                    select: {
+                      isActive: true,
+                    },
+                  },
                 },
               },
             },
@@ -136,7 +141,7 @@ export const createCheckout = async (req: Request, res: Response) => {
       for (const item of cart.items) {
         const product = item.product;
 
-        if (!product || !product.isActive) {
+        if (!product || !product.isActive || !product.category.isActive) {
           throw new CheckoutError(
             "One or more products in your cart are no longer available.",
             400,
@@ -268,10 +273,10 @@ export const createCheckout = async (req: Request, res: Response) => {
 
           deliveryName: address?.fullName ?? null,
           deliveryPhone: address?.phone ?? null,
-          deliveryAddressLine: address?.addressLine ?? null,
-          deliveryCity: address?.city ?? null,
-          deliveryState: address?.state ?? null,
-          deliveryPostalCode: address?.postalCode ?? null,
+          addressLine: address?.addressLine ?? null,
+          city: address?.city ?? null,
+          state: address?.state ?? null,
+          postalCode: address?.postalCode ?? null,
 
           subtotal,
           taxAmount,
