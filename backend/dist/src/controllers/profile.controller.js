@@ -2,27 +2,37 @@ import { z } from "zod";
 import prisma from "../config/prisma.js";
 const updateProfileSchema = z
     .object({
-    name: z.string().trim().min(2).optional(),
-    email: z.string().trim().email().toLowerCase().optional(),
-    phone: z.string().trim().nullable().optional(),
+    name: z
+        .string()
+        .trim()
+        .min(2, "Name must contain at least 2 characters")
+        .optional(),
+    phone: z
+        .string()
+        .trim()
+        .max(20, "Phone number cannot exceed 20 characters")
+        .nullable()
+        .optional(),
 })
+    .strict()
     .refine((data) => Object.keys(data).length > 0, {
     message: "At least one field is required",
 });
+const profileSelect = {
+    id: true,
+    name: true,
+    email: true,
+    phone: true,
+    role: true,
+    isActive: true,
+    createdAt: true,
+};
 // GET /api/profile
 export const getProfile = async (req, res) => {
     try {
         const user = await prisma.user.findUnique({
             where: { id: req.user.id },
-            select: {
-                id: true,
-                name: true,
-                email: true,
-                phone: true,
-                role: true,
-                isActive: true,
-                createdAt: true,
-            },
+            select: profileSelect,
         });
         if (!user) {
             return res.status(404).json({
@@ -54,18 +64,16 @@ export const updateProfile = async (req, res) => {
                 errors: validation.error.flatten().fieldErrors,
             });
         }
+        const { name, phone } = validation.data;
         const user = await prisma.user.update({
             where: { id: req.user.id },
-            data: validation.data,
-            select: {
-                id: true,
-                name: true,
-                email: true,
-                phone: true,
-                role: true,
-                isActive: true,
-                createdAt: true,
+            data: {
+                ...(name !== undefined && { name }),
+                ...(phone !== undefined && {
+                    phone: phone === "" ? null : phone,
+                }),
             },
+            select: profileSelect,
         });
         return res.status(200).json({
             success: true,
@@ -74,16 +82,6 @@ export const updateProfile = async (req, res) => {
         });
     }
     catch (error) {
-        // Prisma unique constraint error: duplicate email
-        if (typeof error === "object" &&
-            error !== null &&
-            "code" in error &&
-            error.code === "P2002") {
-            return res.status(409).json({
-                success: false,
-                message: "This email address is already registered",
-            });
-        }
         console.error("Update profile error:", error);
         return res.status(500).json({
             success: false,
