@@ -10,6 +10,7 @@ import orderRoutes from "./routes/order.routes.js";
 import categoryRoutes from "./routes/category.routes.js";
 import productRoutes from "./routes/product.routes.js";
 import cartRoutes from "./routes/cart.routes.js";
+import checkoutRoutes from "./routes/checkout.routes.js";
 
 const app = express();
 
@@ -54,5 +55,7 @@ app.use("/api/products", productRoutes);
 
 // Customer shopping cart routes
 app.use("/api/cart", cartRoutes);
+
+app.use("/api/checkout", checkoutRoutes);
 
 export default app;

@@ -1,0 +1,236 @@
+import { randomBytes } from "node:crypto";
+import prisma from "../config/prisma.js";
+const GST_RATE = 0.18;
+const HOME_DELIVERY_CHARGE = 100;
+class CheckoutError extends Error {
+    statusCode;
+    constructor(message, statusCode = 400) {
+        super(message);
+        this.statusCode = statusCode;
+    }
+}
+const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+const roundStock = (value) => Math.round((value + Number.EPSILON) * 1000) / 1000;
+const generateOrderNumber = () => {
+    const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const suffix = randomBytes(4).toString("hex").toUpperCase();
+    return `BM-${date}-${suffix}`;
+};
+export const createCheckout = async (req, res) => {
+    try {
+        const userId = req.user?.id;
+        if (!userId) {
+            return res.status(401).json({
+                success: false,
+                message: "Authentication required.",
+            });
+        }
+        const { addressId, fulfillmentType, paymentMethod, notes } = req.body;
+        if (fulfillmentType !== "HOME_DELIVERY" &&
+            fulfillmentType !== "STORE_PICKUP") {
+            return res.status(400).json({
+                success: false,
+                message: "Please select a valid fulfillment type.",
+            });
+        }
+        if (paymentMethod !== "COD" && paymentMethod !== "ONLINE") {
+            return res.status(400).json({
+                success: false,
+                message: "Please select a valid payment method.",
+            });
+        }
+        if (fulfillmentType === "HOME_DELIVERY" && !addressId) {
+            return res.status(400).json({
+                success: false,
+                message: "Please select a delivery address.",
+            });
+        }
+        if (notes !== undefined &&
+            (typeof notes !== "string" || notes.length > 500)) {
+            return res.status(400).json({
+                success: false,
+                message: "Order notes must not exceed 500 characters.",
+            });
+        }
+        const result = await prisma.$transaction(async (tx) => {
+            // 1. Get the customer's cart and products.
+            const cart = await tx.cart.findUnique({
+                where: { userId },
+                include: {
+                    items: {
+                        include: {
+                            product: {
+                                include: {
+                                    inventory: true,
+                                },
+                            },
+                        },
+                    },
+                },
+            });
+            if (!cart || cart.items.length === 0) {
+                throw new CheckoutError("Your cart is empty.", 400);
+            }
+            // 2. Validate the delivery address.
+            let address = null;
+            if (fulfillmentType === "HOME_DELIVERY") {
+                address = await tx.address.findFirst({
+                    where: {
+                        id: addressId,
+                        userId,
+                    },
+                });
+                if (!address) {
+                    throw new CheckoutError("The selected delivery address is invalid.", 404);
+                }
+            }
+            // 3. Calculate product prices using database values.
+            let subtotal = 0;
+            const orderItems = [];
+            const requiredStock = new Map();
+            for (const item of cart.items) {
+                const product = item.product;
+                if (!product || !product.isActive) {
+                    throw new CheckoutError("One or more products in your cart are no longer available.", 400);
+                }
+                const quantity = Number(item.quantity);
+                const unitPrice = Number(product.price);
+                if (!Number.isFinite(quantity) || quantity <= 0) {
+                    throw new CheckoutError("Invalid product quantity.", 400);
+                }
+                if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+                    throw new CheckoutError("Invalid product price.", 400);
+                }
+                let area = null;
+                let stockRequired = quantity;
+                if (product.pricingType === "AREA") {
+                    const width = Number(item.width);
+                    const height = Number(item.height);
+                    if (!Number.isFinite(width) ||
+                        !Number.isFinite(height) ||
+                        width <= 0 ||
+                        height <= 0) {
+                        throw new CheckoutError(`Please enter valid dimensions for ${product.name}.`, 400);
+                    }
+                    area = roundStock((width * height * quantity) / 144);
+                    stockRequired = area;
+                }
+                const itemSubtotal = product.pricingType === "AREA"
+                    ? roundMoney((area ?? 0) * unitPrice)
+                    : roundMoney(quantity * unitPrice);
+                const availableStock = Number(product.inventory?.quantity ?? 0);
+                if (!product.inventory || availableStock < stockRequired) {
+                    throw new CheckoutError(`Insufficient stock for ${product.name}. Available: ${availableStock}.`, 400);
+                }
+                requiredStock.set(product.id, roundStock((requiredStock.get(product.id) ?? 0) + stockRequired));
+                subtotal = roundMoney(subtotal + itemSubtotal);
+                orderItems.push({
+                    productId: product.id,
+                    productName: product.name,
+                    sku: product.sku,
+                    unit: product.unit,
+                    quantity,
+                    width: item.width === null ? null : Number(item.width),
+                    height: item.height === null ? null : Number(item.height),
+                    area,
+                    unitPrice,
+                    totalPrice: itemSubtotal,
+                });
+            }
+            // 4. Calculate GST and delivery charges.
+            const taxAmount = roundMoney(subtotal * GST_RATE);
+            const deliveryCharge = fulfillmentType === "HOME_DELIVERY" ? HOME_DELIVERY_CHARGE : 0;
+            const totalAmount = roundMoney(subtotal + taxAmount + deliveryCharge);
+            // 5. Generate an order number.
+            const orderNumber = generateOrderNumber();
+            // 6. Deduct stock atomically.
+            for (const [productId, quantity] of requiredStock.entries()) {
+                const inventoryUpdate = await tx.inventory.updateMany({
+                    where: {
+                        productId,
+                        quantity: {
+                            gte: quantity,
+                        },
+                    },
+                    data: {
+                        quantity: {
+                            decrement: quantity,
+                        },
+                    },
+                });
+                if (inventoryUpdate.count !== 1) {
+                    throw new CheckoutError("Some products have insufficient stock. Please update your cart.", 400);
+                }
+                await tx.stockMovement.create({
+                    data: {
+                        productId,
+                        type: "SALE",
+                        quantity,
+                        reference: orderNumber,
+                        notes: `Stock deducted for order ${orderNumber}.`,
+                    },
+                });
+            }
+            // 7. Create the order and snapshots.
+            const order = await tx.order.create({
+                data: {
+                    orderNumber,
+                    userId,
+                    addressId: address?.id ?? null,
+                    fulfillmentType,
+                    status: "PLACED",
+                    deliveryName: address?.fullName ?? null,
+                    deliveryPhone: address?.phone ?? null,
+                    deliveryAddressLine: address?.addressLine ?? null,
+                    deliveryCity: address?.city ?? null,
+                    deliveryState: address?.state ?? null,
+                    deliveryPostalCode: address?.postalCode ?? null,
+                    subtotal,
+                    taxAmount,
+                    deliveryCharge,
+                    totalAmount,
+                    notes: notes?.trim() || null,
+                    items: {
+                        create: orderItems,
+                    },
+                    payments: {
+                        create: {
+                            method: paymentMethod,
+                            status: paymentMethod === "COD" ? "COD_PENDING" : "PENDING",
+                            amount: totalAmount,
+                        },
+                    },
+                },
+                include: {
+                    items: true,
+                    payments: true,
+                },
+            });
+            // 8. Clear the cart after successful order creation.
+            await tx.cartItem.deleteMany({
+                where: {
+                    cartId: cart.id,
+                },
+            });
+            return order;
+        });
+        return res.status(201).json({
+            success: true,
+            message: "Your order has been placed successfully.",
+            order: result,
+        });
+    }
+    catch (error) {
+        if (error instanceof CheckoutError) {
+            return res.status(error.statusCode).json({
+                success: false,
+                message: error.message,
+            });
+        }
+        console.error("Checkout error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to place your order. Please try again.",
+        });
+    }
+};
