@@ -1,6 +1,7 @@
 
 import { Router } from "express";
 import { createCheckout } from "../controllers/checkout.controller.js";
+import { verifyRazorpayPayment } from "../controllers/payment.controller.js";
 import {
   protect,
   authorizeRoles,
@@ -11,5 +12,6 @@ const router = Router();
 router.use(protect, authorizeRoles("CUSTOMER"));
 
 router.post("/", createCheckout);
+router.post("/verify-payment", verifyRazorpayPayment);
 
 export default router;

@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { randomBytes } from "node:crypto";
+import Razorpay from "razorpay";
 import { MeasurementUnit } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
 
@@ -26,6 +27,23 @@ const generateOrderNumber = () => {
   const suffix = randomBytes(4).toString("hex").toUpperCase();
 
   return `BM-${date}-${suffix}`;
+};
+
+const getRazorpayInstance = () => {
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+
+  if (!keyId || !keySecret) {
+    throw new Error("Razorpay credentials are not configured.");
+  }
+
+  return {
+    keyId,
+    instance: new Razorpay({
+      key_id: keyId,
+      key_secret: keySecret,
+    }),
+  };
 };
 
 export const createCheckout = async (req: Request, res: Response) => {
@@ -75,8 +93,17 @@ export const createCheckout = async (req: Request, res: Response) => {
       });
     }
 
+    // Initialize Razorpay only for online payments.
+    let razorpayKeyId: string | null = null;
+    let razorpayInstance: Razorpay | null = null;
+
+    if (paymentMethod === "ONLINE") {
+      const razorpay = getRazorpayInstance();
+      razorpayKeyId = razorpay.keyId;
+      razorpayInstance = razorpay.instance;
+    }
+
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Get the customer's cart and products.
       const cart = await tx.cart.findUnique({
         where: { userId },
         include: {
@@ -101,7 +128,6 @@ export const createCheckout = async (req: Request, res: Response) => {
         throw new CheckoutError("Your cart is empty.", 400);
       }
 
-      // 2. Validate the delivery address.
       let address = null;
 
       if (fulfillmentType === "HOME_DELIVERY") {
@@ -120,7 +146,6 @@ export const createCheckout = async (req: Request, res: Response) => {
         }
       }
 
-      // 3. Calculate product prices using database values.
       let subtotal = 0;
 
       const orderItems: {
@@ -217,7 +242,6 @@ export const createCheckout = async (req: Request, res: Response) => {
         });
       }
 
-      // 4. Calculate GST and delivery charges.
       const taxAmount = roundMoney(subtotal * GST_RATE);
 
       const deliveryCharge =
@@ -225,44 +249,45 @@ export const createCheckout = async (req: Request, res: Response) => {
 
       const totalAmount = roundMoney(subtotal + taxAmount + deliveryCharge);
 
-      // 5. Generate an order number.
       const orderNumber = generateOrderNumber();
 
-      // 6. Deduct stock atomically.
-      for (const [productId, quantity] of requiredStock.entries()) {
-        const inventoryUpdate = await tx.inventory.updateMany({
-          where: {
-            productId,
-            quantity: {
-              gte: quantity,
+      // COD orders deduct stock immediately.
+      // ONLINE orders deduct stock after successful payment verification.
+      if (paymentMethod === "COD") {
+        for (const [productId, quantity] of requiredStock.entries()) {
+          const inventoryUpdate = await tx.inventory.updateMany({
+            where: {
+              productId,
+              quantity: {
+                gte: quantity,
+              },
             },
-          },
-          data: {
-            quantity: {
-              decrement: quantity,
+            data: {
+              quantity: {
+                decrement: quantity,
+              },
             },
-          },
-        });
+          });
 
-        if (inventoryUpdate.count !== 1) {
-          throw new CheckoutError(
-            "Some products have insufficient stock. Please update your cart.",
-            400,
-          );
+          if (inventoryUpdate.count !== 1) {
+            throw new CheckoutError(
+              "Some products have insufficient stock. Please update your cart.",
+              400,
+            );
+          }
+
+          await tx.stockMovement.create({
+            data: {
+              productId,
+              type: "SALE",
+              quantity,
+              reference: orderNumber,
+              notes: `Stock deducted for order ${orderNumber}.`,
+            },
+          });
         }
-
-        await tx.stockMovement.create({
-          data: {
-            productId,
-            type: "SALE",
-            quantity,
-            reference: orderNumber,
-            notes: `Stock deducted for order ${orderNumber}.`,
-          },
-        });
       }
 
-      // 7. Create the order and snapshots.
       const order = await tx.order.create({
         data: {
           orderNumber,
@@ -302,15 +327,107 @@ export const createCheckout = async (req: Request, res: Response) => {
         },
       });
 
-      // 8. Clear the cart after successful order creation.
-      await tx.cartItem.deleteMany({
-        where: {
-          cartId: cart.id,
-        },
-      });
+      // Clear cart immediately only for COD orders.
+      if (paymentMethod === "COD") {
+        await tx.cartItem.deleteMany({
+          where: {
+            cartId: cart.id,
+          },
+        });
+      }
 
       return order;
     });
+
+    // Create Razorpay order for online payment.
+    if (paymentMethod === "ONLINE" && razorpayInstance && razorpayKeyId) {
+      try {
+        const razorpayOrder = await razorpayInstance.orders.create({
+          amount: Math.round(Number(result.totalAmount) * 100),
+          currency: "INR",
+          receipt: result.orderNumber,
+          notes: {
+            orderId: result.id,
+            orderNumber: result.orderNumber,
+            userId,
+          },
+        });
+
+        const payment = result.payments[0];
+
+        if (!payment) {
+          throw new Error("Payment record was not created.");
+        }
+
+        await prisma.payment.update({
+          where: {
+            id: payment.id,
+          },
+          data: {
+            gatewayOrderId: razorpayOrder.id,
+          },
+        });
+
+        return res.status(201).json({
+          success: true,
+          message: "Order created. Complete your online payment.",
+          order: result,
+          razorpay: {
+            keyId: razorpayKeyId,
+            orderId: razorpayOrder.id,
+            amount: razorpayOrder.amount,
+            currency: razorpayOrder.currency,
+          },
+        });
+      } catch (razorpayError: unknown) {
+        const error = razorpayError as {
+          message?: string;
+          statusCode?: number;
+          error?: {
+            code?: string;
+            description?: string;
+            reason?: string;
+            metadata?: unknown;
+          };
+        };
+
+        console.error("========== RAZORPAY ERROR ==========");
+        console.error("Message:", error.message);
+        console.error("Status Code:", error.statusCode);
+        console.error("Error Code:", error.error?.code);
+        console.error("Description:", error.error?.description);
+        console.error("Reason:", error.error?.reason);
+        console.error("Metadata:", error.error?.metadata);
+        console.error("====================================");
+
+        // Mark the failed payment and cancel its order.
+        await prisma.$transaction([
+          prisma.payment.updateMany({
+            where: {
+              orderId: result.id,
+              status: "PENDING",
+            },
+            data: {
+              status: "FAILED",
+            },
+          }),
+          prisma.order.update({
+            where: {
+              id: result.id,
+            },
+            data: {
+              status: "CANCELLED",
+            },
+          }),
+        ]);
+
+        return res.status(502).json({
+          success: false,
+          message:
+            "Unable to start online payment. Please try placing your order again.",
+        });
+      }
+    }
 
     return res.status(201).json({
       success: true,

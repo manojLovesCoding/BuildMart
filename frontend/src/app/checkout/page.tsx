@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import Image from "next/image";
 import {
   ShoppingBag,
   ArrowLeft,
@@ -102,6 +103,64 @@ interface CheckoutResponse {
   };
 }
 
+interface RazorpayResponse {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayOptions {
+  key: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  order_id: string;
+  handler: (response: RazorpayResponse) => void | Promise<void>;
+  modal: {
+    ondismiss: () => void;
+  };
+  prefill?: {
+    name?: string;
+    contact?: string;
+  };
+  theme: {
+    color: string;
+  };
+}
+
+interface RazorpayInstance {
+  open: () => void;
+}
+
+interface RazorpayConstructor {
+  new (options: RazorpayOptions): RazorpayInstance;
+}
+
+declare global {
+  interface Window {
+    Razorpay?: RazorpayConstructor;
+  }
+}
+
+interface OnlineCheckoutResponse extends CheckoutResponse {
+  razorpay: {
+    keyId: string;
+    orderId: string;
+    amount: number;
+    currency: string;
+  };
+}
+
+interface VerifyPaymentResponse {
+  success: boolean;
+  message: string;
+  order: {
+    id: string;
+    orderNumber: string;
+  };
+}
+
 const GST_RATE = 0.18;
 const HOME_DELIVERY_CHARGE = 100;
 
@@ -112,12 +171,55 @@ const formatCurrency = (amount: number) =>
     maximumFractionDigits: 2,
   }).format(amount);
 
-const formatLabel = (value: string) =>
-  value
-    .toLowerCase()
-    .split("_")
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(" ");
+const loadRazorpayScript = (): Promise<boolean> => {
+  return new Promise((resolve) => {
+    if (window.Razorpay) {
+      resolve(true);
+      return;
+    }
+
+    const scriptUrl = "https://checkout.razorpay.com/v1/checkout.js";
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      `script[src="${scriptUrl}"]`,
+    );
+
+    if (existingScript) {
+      const checkLoaded = () => {
+        if (window.Razorpay) {
+          resolve(true);
+        } else {
+          resolve(false);
+        }
+      };
+
+      existingScript.addEventListener("load", checkLoaded, {
+        once: true,
+      });
+
+      existingScript.addEventListener("error", () => resolve(false), {
+        once: true,
+      });
+
+      return;
+    }
+
+    const script = document.createElement("script");
+
+    script.src = scriptUrl;
+    script.async = true;
+
+    script.onload = () => {
+      resolve(Boolean(window.Razorpay));
+    };
+
+    script.onerror = () => {
+      resolve(false);
+    };
+
+    document.body.appendChild(script);
+  });
+};
 
 function CheckoutContent() {
   const router = useRouter();
@@ -149,6 +251,7 @@ function CheckoutContent() {
         if (cancelled) return;
 
         setCart(cartResponse.cart);
+
         const savedAddresses = addressResponse.addresses || [];
 
         setAddresses(savedAddresses);
@@ -181,6 +284,7 @@ function CheckoutContent() {
   }, []);
 
   const subtotal = Number(cart?.subtotal ?? 0);
+
   const taxAmount = useMemo(
     () => Math.round((subtotal * GST_RATE + Number.EPSILON) * 100) / 100,
     [subtotal],
@@ -231,21 +335,109 @@ function CheckoutContent() {
         payload.addressId = selectedAddressId;
       }
 
-      const response = await apiRequest<CheckoutResponse>("/checkout", {
+      // Cash on Delivery checkout.
+      if (paymentMethod === "COD") {
+        const response = await apiRequest<CheckoutResponse>("/checkout", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+
+        toast.success(
+          `Order ${response.order.orderNumber} placed successfully!`,
+        );
+
+        router.push("/orders");
+        return;
+      }
+
+      // Load Razorpay Checkout.
+      const scriptLoaded = await loadRazorpayScript();
+
+      if (!scriptLoaded || !window.Razorpay) {
+        throw new Error(
+          "Unable to load Razorpay. Please check your internet connection.",
+        );
+      }
+
+      // Create the order and Razorpay payment order on the backend.
+      const response = await apiRequest<OnlineCheckoutResponse>("/checkout", {
         method: "POST",
         body: JSON.stringify(payload),
       });
 
-      toast.success(`Order ${response.order.orderNumber} placed successfully!`);
+      if (!response.razorpay?.orderId || !response.razorpay.keyId) {
+        throw new Error("Unable to initialize online payment.");
+      }
 
-      router.push("/orders");
+      const razorpayOptions: RazorpayOptions = {
+        key: response.razorpay.keyId,
+        amount: response.razorpay.amount,
+        currency: response.razorpay.currency,
+        name: "BuildMart",
+        description: `Payment for order ${response.order.orderNumber}`,
+        order_id: response.razorpay.orderId,
+
+        handler: async (paymentResponse) => {
+          try {
+            const verification = await apiRequest<VerifyPaymentResponse>(
+              "/checkout/verify-payment",
+              {
+                method: "POST",
+                body: JSON.stringify(paymentResponse),
+              },
+            );
+
+            if (!verification.success) {
+              throw new Error(
+                verification.message || "Payment verification failed.",
+              );
+            }
+
+            toast.success("Payment successful! Your order is confirmed.");
+
+            router.push("/orders");
+          } catch (verificationError) {
+            const message =
+              verificationError instanceof Error
+                ? verificationError.message
+                : "Payment verification failed.";
+
+            toast.error(message);
+            setError(message);
+          } finally {
+            setSubmitting(false);
+          }
+        },
+
+        modal: {
+          ondismiss: () => {
+            setSubmitting(false);
+
+            toast.info("Payment was not completed. You can retry checkout.");
+          },
+        },
+
+        prefill: selectedAddress
+          ? {
+              name: selectedAddress.fullName,
+              contact: selectedAddress.phone,
+            }
+          : undefined,
+
+        theme: {
+          color: "#ea580c",
+        },
+      };
+
+      const razorpay = new window.Razorpay(razorpayOptions);
+
+      razorpay.open();
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Unable to place your order.";
 
       setError(message);
       toast.error(message);
-    } finally {
       setSubmitting(false);
     }
   };
@@ -254,6 +446,7 @@ function CheckoutContent() {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center bg-stone-50">
         <LoaderCircle size={40} className="animate-spin text-orange-600" />
+
         <p className="mt-4 text-sm font-medium text-stone-500">
           Preparing your checkout...
         </p>
@@ -335,11 +528,15 @@ function CheckoutContent() {
           <Link href="/" className="hover:text-orange-600">
             Home
           </Link>
+
           <span>/</span>
+
           <Link href="/cart" className="hover:text-orange-600">
             Cart
           </Link>
+
           <span>/</span>
+
           <span className="font-semibold text-stone-800">Checkout</span>
         </div>
 
@@ -348,6 +545,7 @@ function CheckoutContent() {
           <h1 className="text-3xl font-extrabold text-stone-900 sm:text-4xl">
             Checkout
           </h1>
+
           <p className="mt-2 text-sm text-stone-500">
             Select your fulfillment and payment preferences to place your order.
           </p>
@@ -621,7 +819,7 @@ function CheckoutContent() {
                     <p className="font-bold text-stone-900">Online Payment</p>
 
                     <p className="mt-1 text-sm text-stone-500">
-                      Online payment gateway integration is pending.
+                      Pay securely using Razorpay, UPI, cards or net banking.
                     </p>
                   </div>
 
@@ -635,10 +833,9 @@ function CheckoutContent() {
               </div>
 
               {paymentMethod === "ONLINE" && (
-                <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-800">
-                  Online payment is not connected yet. Selecting this option
-                  will create an order with payment status PENDING. No money
-                  will be collected.
+                <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm leading-6 text-blue-800">
+                  You will be redirected to the secure Razorpay payment window
+                  to complete your payment.
                 </div>
               )}
             </section>
@@ -694,9 +891,12 @@ function CheckoutContent() {
                   <div key={item.id} className="flex items-start gap-3">
                     <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-stone-200 bg-stone-50">
                       {image?.imageUrl ? (
-                        <img
+                        <Image
                           src={image.imageUrl}
                           alt={item.product.name}
+                          width={56}
+                          height={56}
+                          unoptimized
                           className="h-full w-full object-contain p-1"
                         />
                       ) : (
@@ -731,6 +931,7 @@ function CheckoutContent() {
             <div className="mt-5 space-y-4 border-t border-dashed border-stone-200 pt-5">
               <div className="flex justify-between gap-3 text-sm">
                 <span className="text-stone-500">Product Subtotal</span>
+
                 <span className="font-semibold text-stone-800">
                   {formatCurrency(subtotal)}
                 </span>
@@ -738,6 +939,7 @@ function CheckoutContent() {
 
               <div className="flex justify-between gap-3 text-sm">
                 <span className="text-stone-500">GST (18%)</span>
+
                 <span className="font-semibold text-stone-800">
                   {formatCurrency(taxAmount)}
                 </span>
@@ -745,6 +947,7 @@ function CheckoutContent() {
 
               <div className="flex justify-between gap-3 text-sm">
                 <span className="text-stone-500">Delivery Charge</span>
+
                 <span className="font-semibold text-stone-800">
                   {deliveryCharge === 0
                     ? "Free"
