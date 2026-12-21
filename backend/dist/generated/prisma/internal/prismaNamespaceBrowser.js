@@ -174,6 +174,8 @@ export const OrderScalarFieldEnum = {
     deliveryCharge: 'deliveryCharge',
     totalAmount: 'totalAmount',
     notes: 'notes',
+    cancelledAt: 'cancelledAt',
+    cancellationReason: 'cancellationReason',
     createdAt: 'createdAt',
     updatedAt: 'updatedAt'
 };
@@ -200,6 +202,7 @@ export const PaymentScalarFieldEnum = {
     transactionId: 'transactionId',
     gatewayOrderId: 'gatewayOrderId',
     gatewayPaymentId: 'gatewayPaymentId',
+    gatewayRefundId: 'gatewayRefundId',
     createdAt: 'createdAt',
     updatedAt: 'updatedAt'
 };

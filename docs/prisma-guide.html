@@ -269,7 +269,7 @@ email String @unique
 
   <!-- Step 3 -->
   <section class="step">
-    <h2>Step 3 - Create Database Tables</h2>
+    <h2>Step 3 - Create Initial Database Tables</h2>
 
     <pre><code class="command">npx prisma migrate dev --name init</code></pre>
 
@@ -382,6 +382,172 @@ email String @unique
     </div>
   </section>
 
+  <!-- Step 6 -->
+  <section class="step">
+    <h2>Step 6 - Create Order Cancellation and Refunds Migration</h2>
+
+    <pre><code class="command">npx prisma migrate dev --name add_order_cancellation_and_refunds</code></pre>
+
+    <h3>What does it do?</h3>
+
+    <p>
+      Creates a new database migration for changes related
+      to order cancellation and refunds.
+    </p>
+
+    <p>
+      This command is generally used when you modify your
+      existing Prisma schema to introduce new fields,
+      relationships, or models required for handling
+      order cancellation and refund functionality.
+    </p>
+
+    <h3>Understanding the command</h3>
+
+    <table>
+      <tr>
+        <th>Command part</th>
+        <th>Meaning</th>
+      </tr>
+
+      <tr>
+        <td>npx</td>
+        <td>Runs a package command using the local project installation.</td>
+      </tr>
+
+      <tr>
+        <td>prisma</td>
+        <td>Runs the Prisma CLI.</td>
+      </tr>
+
+      <tr>
+        <td>migrate</td>
+        <td>Manages database schema migrations.</td>
+      </tr>
+
+      <tr>
+        <td>dev</td>
+        <td>Creates and applies a migration in development.</td>
+      </tr>
+
+      <tr>
+        <td>--name</td>
+        <td>Specifies a descriptive name for the migration.</td>
+      </tr>
+
+      <tr>
+        <td>add_order_cancellation_and_refunds</td>
+        <td>Describes the changes related to order cancellation and refunds.</td>
+      </tr>
+    </table>
+
+    <h3>Example: Before adding cancellation and refund functionality</h3>
+
+    <pre><code>model Order {
+  id     Int    @id @default(autoincrement())
+  status String @default("PENDING")
+}</code></pre>
+
+    <h3>Example: After adding cancellation and refund functionality</h3>
+
+    <pre><code>model Order {
+  id                  Int     @id @default(autoincrement())
+  status              String  @default("PENDING")
+  cancellationReason  String?
+  refundStatus        String  @default("NOT_REQUESTED")
+  refundAmount        Float?
+  cancelledAt         DateTime?
+}</code></pre>
+
+    <p>
+      In this example, we have added new fields to the
+      existing Order model to store cancellation and refund information.
+    </p>
+
+    <h3>What do these new fields mean?</h3>
+
+    <ul>
+      <li>
+        <strong>cancellationReason:</strong>
+        Stores the reason why the customer cancelled the order.
+      </li>
+
+      <li>
+        <strong>refundStatus:</strong>
+        Stores the current refund status, such as NOT_REQUESTED,
+        PENDING, or COMPLETED.
+      </li>
+
+      <li>
+        <strong>refundAmount:</strong>
+        Stores the amount of money to be refunded.
+      </li>
+
+      <li>
+        <strong>cancelledAt:</strong>
+        Stores the date and time when the order was cancelled.
+      </li>
+    </ul>
+
+    <h3>What happens when you execute this command?</h3>
+
+    <ul>
+      <li>Prisma reads the updated schema.prisma file.</li>
+      <li>Compares the updated schema with the existing database structure.</li>
+      <li>Generates the SQL migration for the required changes.</li>
+      <li>Creates a new migration folder inside the prisma/migrations directory.</li>
+      <li>Applies the migration to your development database.</li>
+      <li>Updates the migration history in the database.</li>
+    </ul>
+
+    <h3>Example migration folder</h3>
+
+    <pre><code>prisma/
+  migrations/
+    20260101000000_init/
+      migration.sql
+
+    20260102120000_add_order_cancellation_and_refunds/
+      migration.sql
+
+  schema.prisma</code></pre>
+
+    <h3>Example generated SQL</h3>
+
+    <pre><code>ALTER TABLE "Order"
+ADD COLUMN "cancellationReason" TEXT,
+ADD COLUMN "refundStatus" TEXT NOT NULL DEFAULT 'NOT_REQUESTED',
+ADD COLUMN "refundAmount" DOUBLE PRECISION,
+ADD COLUMN "cancelledAt" TIMESTAMP(3);</code></pre>
+
+    <p>
+      The SQL above is an illustration of what a migration
+      might contain for the example schema changes.
+      Prisma generates the actual SQL based on your schema
+      and database provider.
+    </p>
+
+    <div class="note">
+      <strong>Important:</strong>
+      Before running this command, make sure you have
+      updated your schema.prisma file with the required
+      order cancellation and refund fields or models.
+    </div>
+
+    <div class="note">
+      <strong>Remember:</strong>
+      The migration name does not automatically create
+      cancellation or refund functionality. It only describes
+      the database changes that Prisma detects in your schema.
+    </div>
+
+    <div class="success">
+      <strong>In simple words:</strong>
+      This command creates and applies a new database migration
+      to support order cancellation and refund-related changes.
+    </div>
+  </section>
+
   <!-- Workflow -->
   <section class="workflow">
     <h2>Complete Prisma Workflow</h2>
@@ -401,8 +567,8 @@ email String @unique
     <div class="arrow">↓</div>
 
     <div class="workflow-item">
-      <strong>Step 3: prisma migrate dev</strong>
-      <p>Create and apply database tables</p>
+      <strong>Step 3: prisma migrate dev --name init</strong>
+      <p>Create and apply initial database tables</p>
     </div>
 
     <div class="arrow">↓</div>
@@ -417,6 +583,13 @@ email String @unique
     <div class="workflow-item">
       <strong>Step 5: prisma studio</strong>
       <p>View and manage database records</p>
+    </div>
+
+    <div class="arrow">↓</div>
+
+    <div class="workflow-item">
+      <strong>Step 6: prisma migrate dev --name add_order_cancellation_and_refunds</strong>
+      <p>Apply new order cancellation and refund-related schema changes</p>
     </div>
   </section>
 
@@ -441,8 +614,8 @@ email String @unique
       </tr>
 
       <tr>
-        <td>prisma migrate dev</td>
-        <td>Create database tables</td>
+        <td>prisma migrate dev --name init</td>
+        <td>Create initial database tables</td>
       </tr>
 
       <tr>
@@ -454,15 +627,21 @@ email String @unique
         <td>prisma studio</td>
         <td>View database visually</td>
       </tr>
+
+      <tr>
+        <td>prisma migrate dev --name add_order_cancellation_and_refunds</td>
+        <td>Create and apply order cancellation and refund migration</td>
+      </tr>
     </table>
 
     <div class="note">
       <strong>Final Concept:</strong>
       <ul>
         <li>Schema = Database blueprint</li>
-        <li>Migrate = Build database tables</li>
+        <li>Migrate = Build or update database tables</li>
         <li>Prisma Client = Connect application to database</li>
         <li>Studio = Visual database management</li>
+        <li>Migration name = Describes the database changes</li>
       </ul>
     </div>
   </section>

@@ -240,6 +240,10 @@ export const createCheckout = async (req, res) => {
                 });
             }
             return order;
+        }, {
+            maxWait: 10000,
+            timeout: 15000,
+            isolationLevel: "Serializable",
         });
         // Create Razorpay order for online payment.
         if (paymentMethod === "ONLINE" && razorpayInstance && razorpayKeyId) {

@@ -103,241 +103,248 @@ export const createCheckout = async (req: Request, res: Response) => {
       razorpayInstance = razorpay.instance;
     }
 
-    const result = await prisma.$transaction(async (tx) => {
-      const cart = await tx.cart.findUnique({
-        where: { userId },
-        include: {
-          items: {
-            include: {
-              product: {
-                include: {
-                  inventory: true,
-                  category: {
-                    select: {
-                      isActive: true,
+    const result = await prisma.$transaction(
+      async (tx) => {
+        const cart = await tx.cart.findUnique({
+          where: { userId },
+          include: {
+            items: {
+              include: {
+                product: {
+                  include: {
+                    inventory: true,
+                    category: {
+                      select: {
+                        isActive: true,
+                      },
                     },
                   },
                 },
               },
             },
           },
-        },
-      });
-
-      if (!cart || cart.items.length === 0) {
-        throw new CheckoutError("Your cart is empty.", 400);
-      }
-
-      let address = null;
-
-      if (fulfillmentType === "HOME_DELIVERY") {
-        address = await tx.address.findFirst({
-          where: {
-            id: addressId,
-            userId,
-          },
         });
 
-        if (!address) {
-          throw new CheckoutError(
-            "The selected delivery address is invalid.",
-            404,
-          );
-        }
-      }
-
-      let subtotal = 0;
-
-      const orderItems: {
-        productId: string;
-        productName: string;
-        sku: string;
-        unit: MeasurementUnit;
-        quantity: number;
-        width: number | null;
-        height: number | null;
-        area: number | null;
-        unitPrice: number;
-        totalPrice: number;
-      }[] = [];
-
-      const requiredStock = new Map<string, number>();
-
-      for (const item of cart.items) {
-        const product = item.product;
-
-        if (!product || !product.isActive || !product.category.isActive) {
-          throw new CheckoutError(
-            "One or more products in your cart are no longer available.",
-            400,
-          );
+        if (!cart || cart.items.length === 0) {
+          throw new CheckoutError("Your cart is empty.", 400);
         }
 
-        const quantity = Number(item.quantity);
-        const unitPrice = Number(product.price);
+        let address = null;
 
-        if (!Number.isFinite(quantity) || quantity <= 0) {
-          throw new CheckoutError("Invalid product quantity.", 400);
-        }
-
-        if (!Number.isFinite(unitPrice) || unitPrice < 0) {
-          throw new CheckoutError("Invalid product price.", 400);
-        }
-
-        let area: number | null = null;
-        let stockRequired = quantity;
-
-        if (product.pricingType === "AREA") {
-          const width = Number(item.width);
-          const height = Number(item.height);
-
-          if (
-            !Number.isFinite(width) ||
-            !Number.isFinite(height) ||
-            width <= 0 ||
-            height <= 0
-          ) {
-            throw new CheckoutError(
-              `Please enter valid dimensions for ${product.name}.`,
-              400,
-            );
-          }
-
-          area = roundStock((width * height * quantity) / 144);
-          stockRequired = area;
-        }
-
-        const itemSubtotal =
-          product.pricingType === "AREA"
-            ? roundMoney((area ?? 0) * unitPrice)
-            : roundMoney(quantity * unitPrice);
-
-        const availableStock = Number(product.inventory?.quantity ?? 0);
-
-        if (!product.inventory || availableStock < stockRequired) {
-          throw new CheckoutError(
-            `Insufficient stock for ${product.name}. Available: ${availableStock}.`,
-            400,
-          );
-        }
-
-        requiredStock.set(
-          product.id,
-          roundStock((requiredStock.get(product.id) ?? 0) + stockRequired),
-        );
-
-        subtotal = roundMoney(subtotal + itemSubtotal);
-
-        orderItems.push({
-          productId: product.id,
-          productName: product.name,
-          sku: product.sku,
-          unit: product.unit as MeasurementUnit,
-          quantity,
-          width: item.width === null ? null : Number(item.width),
-          height: item.height === null ? null : Number(item.height),
-          area,
-          unitPrice,
-          totalPrice: itemSubtotal,
-        });
-      }
-
-      const taxAmount = roundMoney(subtotal * GST_RATE);
-
-      const deliveryCharge =
-        fulfillmentType === "HOME_DELIVERY" ? HOME_DELIVERY_CHARGE : 0;
-
-      const totalAmount = roundMoney(subtotal + taxAmount + deliveryCharge);
-
-      const orderNumber = generateOrderNumber();
-
-      // COD orders deduct stock immediately.
-      // ONLINE orders deduct stock after successful payment verification.
-      if (paymentMethod === "COD") {
-        for (const [productId, quantity] of requiredStock.entries()) {
-          const inventoryUpdate = await tx.inventory.updateMany({
+        if (fulfillmentType === "HOME_DELIVERY") {
+          address = await tx.address.findFirst({
             where: {
-              productId,
-              quantity: {
-                gte: quantity,
-              },
-            },
-            data: {
-              quantity: {
-                decrement: quantity,
-              },
+              id: addressId,
+              userId,
             },
           });
 
-          if (inventoryUpdate.count !== 1) {
+          if (!address) {
             throw new CheckoutError(
-              "Some products have insufficient stock. Please update your cart.",
+              "The selected delivery address is invalid.",
+              404,
+            );
+          }
+        }
+
+        let subtotal = 0;
+
+        const orderItems: {
+          productId: string;
+          productName: string;
+          sku: string;
+          unit: MeasurementUnit;
+          quantity: number;
+          width: number | null;
+          height: number | null;
+          area: number | null;
+          unitPrice: number;
+          totalPrice: number;
+        }[] = [];
+
+        const requiredStock = new Map<string, number>();
+
+        for (const item of cart.items) {
+          const product = item.product;
+
+          if (!product || !product.isActive || !product.category.isActive) {
+            throw new CheckoutError(
+              "One or more products in your cart are no longer available.",
               400,
             );
           }
 
-          await tx.stockMovement.create({
-            data: {
-              productId,
-              type: "SALE",
-              quantity,
-              reference: orderNumber,
-              notes: `Stock deducted for order ${orderNumber}.`,
+          const quantity = Number(item.quantity);
+          const unitPrice = Number(product.price);
+
+          if (!Number.isFinite(quantity) || quantity <= 0) {
+            throw new CheckoutError("Invalid product quantity.", 400);
+          }
+
+          if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+            throw new CheckoutError("Invalid product price.", 400);
+          }
+
+          let area: number | null = null;
+          let stockRequired = quantity;
+
+          if (product.pricingType === "AREA") {
+            const width = Number(item.width);
+            const height = Number(item.height);
+
+            if (
+              !Number.isFinite(width) ||
+              !Number.isFinite(height) ||
+              width <= 0 ||
+              height <= 0
+            ) {
+              throw new CheckoutError(
+                `Please enter valid dimensions for ${product.name}.`,
+                400,
+              );
+            }
+
+            area = roundStock((width * height * quantity) / 144);
+            stockRequired = area;
+          }
+
+          const itemSubtotal =
+            product.pricingType === "AREA"
+              ? roundMoney((area ?? 0) * unitPrice)
+              : roundMoney(quantity * unitPrice);
+
+          const availableStock = Number(product.inventory?.quantity ?? 0);
+
+          if (!product.inventory || availableStock < stockRequired) {
+            throw new CheckoutError(
+              `Insufficient stock for ${product.name}. Available: ${availableStock}.`,
+              400,
+            );
+          }
+
+          requiredStock.set(
+            product.id,
+            roundStock((requiredStock.get(product.id) ?? 0) + stockRequired),
+          );
+
+          subtotal = roundMoney(subtotal + itemSubtotal);
+
+          orderItems.push({
+            productId: product.id,
+            productName: product.name,
+            sku: product.sku,
+            unit: product.unit as MeasurementUnit,
+            quantity,
+            width: item.width === null ? null : Number(item.width),
+            height: item.height === null ? null : Number(item.height),
+            area,
+            unitPrice,
+            totalPrice: itemSubtotal,
+          });
+        }
+
+        const taxAmount = roundMoney(subtotal * GST_RATE);
+
+        const deliveryCharge =
+          fulfillmentType === "HOME_DELIVERY" ? HOME_DELIVERY_CHARGE : 0;
+
+        const totalAmount = roundMoney(subtotal + taxAmount + deliveryCharge);
+
+        const orderNumber = generateOrderNumber();
+
+        // COD orders deduct stock immediately.
+        // ONLINE orders deduct stock after successful payment verification.
+        if (paymentMethod === "COD") {
+          for (const [productId, quantity] of requiredStock.entries()) {
+            const inventoryUpdate = await tx.inventory.updateMany({
+              where: {
+                productId,
+                quantity: {
+                  gte: quantity,
+                },
+              },
+              data: {
+                quantity: {
+                  decrement: quantity,
+                },
+              },
+            });
+
+            if (inventoryUpdate.count !== 1) {
+              throw new CheckoutError(
+                "Some products have insufficient stock. Please update your cart.",
+                400,
+              );
+            }
+
+            await tx.stockMovement.create({
+              data: {
+                productId,
+                type: "SALE",
+                quantity,
+                reference: orderNumber,
+                notes: `Stock deducted for order ${orderNumber}.`,
+              },
+            });
+          }
+        }
+
+        const order = await tx.order.create({
+          data: {
+            orderNumber,
+            userId,
+            addressId: address?.id ?? null,
+            fulfillmentType,
+            status: "PLACED",
+
+            deliveryName: address?.fullName ?? null,
+            deliveryPhone: address?.phone ?? null,
+            addressLine: address?.addressLine ?? null,
+            city: address?.city ?? null,
+            state: address?.state ?? null,
+            postalCode: address?.postalCode ?? null,
+
+            subtotal,
+            taxAmount,
+            deliveryCharge,
+            totalAmount,
+            notes: notes?.trim() || null,
+
+            items: {
+              create: orderItems,
+            },
+
+            payments: {
+              create: {
+                method: paymentMethod,
+                status: paymentMethod === "COD" ? "COD_PENDING" : "PENDING",
+                amount: totalAmount,
+              },
+            },
+          },
+          include: {
+            items: true,
+            payments: true,
+          },
+        });
+
+        // Clear cart immediately only for COD orders.
+        if (paymentMethod === "COD") {
+          await tx.cartItem.deleteMany({
+            where: {
+              cartId: cart.id,
             },
           });
         }
-      }
 
-      const order = await tx.order.create({
-        data: {
-          orderNumber,
-          userId,
-          addressId: address?.id ?? null,
-          fulfillmentType,
-          status: "PLACED",
-
-          deliveryName: address?.fullName ?? null,
-          deliveryPhone: address?.phone ?? null,
-          addressLine: address?.addressLine ?? null,
-          city: address?.city ?? null,
-          state: address?.state ?? null,
-          postalCode: address?.postalCode ?? null,
-
-          subtotal,
-          taxAmount,
-          deliveryCharge,
-          totalAmount,
-          notes: notes?.trim() || null,
-
-          items: {
-            create: orderItems,
-          },
-
-          payments: {
-            create: {
-              method: paymentMethod,
-              status: paymentMethod === "COD" ? "COD_PENDING" : "PENDING",
-              amount: totalAmount,
-            },
-          },
-        },
-        include: {
-          items: true,
-          payments: true,
-        },
-      });
-
-      // Clear cart immediately only for COD orders.
-      if (paymentMethod === "COD") {
-        await tx.cartItem.deleteMany({
-          where: {
-            cartId: cart.id,
-          },
-        });
-      }
-
-      return order;
-    });
+        return order;
+      },
+      {
+        maxWait: 10000,
+        timeout: 15000,
+        isolationLevel: "Serializable",
+      },
+    );
 
     // Create Razorpay order for online payment.
     if (paymentMethod === "ONLINE" && razorpayInstance && razorpayKeyId) {
