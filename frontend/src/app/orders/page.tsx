@@ -669,24 +669,34 @@ function CustomerOrdersContent() {
                       {getPaymentLabel(latestPayment)}
                     </p>
 
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleDetails(order.id)}
-                      disabled={loadingDetailsId === order.id}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      {loadingDetailsId === order.id
-                        ? "Loading details..."
-                        : expanded
-                          ? "Hide Details"
-                          : "View Details"}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        href={`/orders/${order.id}`}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl border border-orange-200 bg-white px-5 py-2.5 text-sm font-semibold text-orange-600 transition hover:bg-orange-50"
+                      >
+                        View Full Order
+                        <ArrowLeft size={16} className="rotate-180" />
+                      </Link>
 
-                      {expanded ? (
-                        <ChevronUp size={17} />
-                      ) : (
-                        <ChevronDown size={17} />
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleDetails(order.id)}
+                        disabled={loadingDetailsId === order.id}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {loadingDetailsId === order.id
+                          ? "Loading details..."
+                          : expanded
+                            ? "Hide Details"
+                            : "Quick View"}
+
+                        {expanded ? (
+                          <ChevronUp size={17} />
+                        ) : (
+                          <ChevronDown size={17} />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Expanded order details */}
