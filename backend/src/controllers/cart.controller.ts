@@ -1,4 +1,3 @@
-
 import type { Request, Response } from "express";
 import type { Prisma } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
@@ -17,15 +16,11 @@ const roundMoney = (value: number): number => {
   return Number(value.toFixed(2));
 };
 
-const getParam = (
-  value: string | string[] | undefined,
-): string => {
+const getParam = (value: string | string[] | undefined): string => {
   return Array.isArray(value) ? value[0] : value || "";
 };
 
-const getPositiveNumber = (
-  value: unknown,
-): number | null => {
+const getPositiveNumber = (value: unknown): number | null => {
   if (
     value === undefined ||
     value === null ||
@@ -50,9 +45,7 @@ const validateQuantity = (quantity: number | null): number => {
   }
 
   if (Math.round(quantity * 1000) !== quantity * 1000) {
-    throw new CartError(
-      "Quantity can have a maximum of 3 decimal places.",
-    );
+    throw new CartError("Quantity can have a maximum of 3 decimal places.");
   }
 
   return quantity;
@@ -85,10 +78,7 @@ const getCart = async (userId: string) => {
                   altText: true,
                   isPrimary: true,
                 },
-                orderBy: [
-                  { isPrimary: "desc" },
-                  { createdAt: "asc" },
-                ],
+                orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
               },
               inventory: {
                 select: {
@@ -106,27 +96,19 @@ const getCart = async (userId: string) => {
   const items = cart.items.map((item) => {
     const quantity = Number(item.quantity);
 
-    const width =
-      item.width === null ? null : Number(item.width);
+    const width = item.width === null ? null : Number(item.width);
 
-    const height =
-      item.height === null ? null : Number(item.height);
+    const height = item.height === null ? null : Number(item.height);
 
     const areaPerUnit =
-      width !== null && height !== null
-        ? (width * height) / 144
-        : null;
+      width !== null && height !== null ? (width * height) / 144 : null;
 
-    const totalArea =
-      areaPerUnit !== null
-        ? areaPerUnit * quantity
-        : null;
+    const totalArea = areaPerUnit !== null ? areaPerUnit * quantity : null;
 
     const unitPrice = Number(item.product.price);
 
     const subtotal = roundMoney(
-      unitPrice *
-        (totalArea !== null ? totalArea : quantity),
+      unitPrice * (totalArea !== null ? totalArea : quantity),
     );
 
     return {
@@ -135,14 +117,8 @@ const getCart = async (userId: string) => {
       quantity,
       width,
       height,
-      areaPerUnit:
-        areaPerUnit === null
-          ? null
-          : Number(areaPerUnit.toFixed(3)),
-      totalArea:
-        totalArea === null
-          ? null
-          : Number(totalArea.toFixed(3)),
+      areaPerUnit: areaPerUnit === null ? null : Number(areaPerUnit.toFixed(3)),
+      totalArea: totalArea === null ? null : Number(totalArea.toFixed(3)),
       unitPrice,
       subtotal,
       product: {
@@ -150,28 +126,20 @@ const getCart = async (userId: string) => {
         price: unitPrice,
         inventory: item.product.inventory
           ? {
-              quantity: Number(
-                item.product.inventory.quantity,
-              ),
+              quantity: Number(item.product.inventory.quantity),
             }
           : null,
       },
     };
   });
 
-  const subtotal = items.reduce(
-    (total, item) => total + item.subtotal,
-    0,
-  );
+  const subtotal = items.reduce((total, item) => total + item.subtotal, 0);
 
   return {
     id: cart.id,
     items,
     itemCount: items.length,
-    totalQuantity: items.reduce(
-      (total, item) => total + item.quantity,
-      0,
-    ),
+    totalQuantity: items.reduce((total, item) => total + item.quantity, 0),
     subtotal: roundMoney(subtotal),
   };
 };
@@ -191,9 +159,7 @@ const validateStock = async (
   height: number | null,
 ) => {
   if (!product.inventory) {
-    throw new CartError(
-      "Inventory is not available for this product.",
-    );
+    throw new CartError("Inventory is not available for this product.");
   }
 
   const existingItems = await tx.cartItem.findMany({
@@ -223,8 +189,7 @@ const validateStock = async (
         continue;
       }
 
-      const area =
-        (Number(item.width) * Number(item.height)) / 144;
+      const area = (Number(item.width) * Number(item.height)) / 144;
 
       requiredStock += area * quantity;
     } else {
@@ -246,9 +211,7 @@ const validateStock = async (
     requiredStock += targetQuantity;
   }
 
-  const availableStock = Number(
-    product.inventory.quantity,
-  );
+  const availableStock = Number(product.inventory.quantity);
 
   if (requiredStock > availableStock) {
     throw new CartError(
@@ -258,10 +221,7 @@ const validateStock = async (
 };
 
 // GET /api/cart
-export const getMyCart = async (
-  req: Request,
-  res: Response,
-) => {
+export const getMyCart = async (req: Request, res: Response) => {
   try {
     const cart = await getCart(req.user!.id);
 
@@ -281,23 +241,16 @@ export const getMyCart = async (
 };
 
 // POST /api/cart/items
-export const addToCart = async (
-  req: Request,
-  res: Response,
-) => {
+export const addToCart = async (req: Request, res: Response) => {
   try {
     const productId =
-      typeof req.body.productId === "string"
-        ? req.body.productId.trim()
-        : "";
+      typeof req.body.productId === "string" ? req.body.productId.trim() : "";
 
     const rawQuantity = req.body.quantity;
     const rawWidth = req.body.width;
     const rawHeight = req.body.height;
 
-    const quantity = validateQuantity(
-      getPositiveNumber(rawQuantity),
-    );
+    const quantity = validateQuantity(getPositiveNumber(rawQuantity));
 
     const width = getPositiveNumber(rawWidth);
     const height = getPositiveNumber(rawHeight);
@@ -327,92 +280,92 @@ export const addToCart = async (
       throw new CartError("Please provide valid dimensions.");
     }
 
-    await prisma.$transaction(async (tx) => {
-      const userCart = await tx.cart.upsert({
-        where: { userId: req.user!.id },
-        create: { userId: req.user!.id },
-        update: {},
-      });
+    await prisma.$transaction(
+      async (tx) => {
+        const userCart = await tx.cart.upsert({
+          where: { userId: req.user!.id },
+          create: { userId: req.user!.id },
+          update: {},
+        });
 
-      const product = await tx.product.findFirst({
-        where: {
-          id: productId,
-          isActive: true,
-          category: {
+        const product = await tx.product.findFirst({
+          where: {
+            id: productId,
             isActive: true,
-          },
-        },
-        select: {
-          id: true,
-          pricingType: true,
-          inventory: {
-            select: {
-              quantity: true,
+            category: {
+              isActive: true,
             },
           },
-        },
-      });
-
-      if (!product) {
-        throw new CartError(
-          "Product not found or unavailable.",
-          404,
-        );
-      }
-
-      if (product.pricingType === "AREA") {
-        if (width === null || height === null) {
-          throw new CartError(
-            "Width and height are required for this product.",
-          );
-        }
-      } else if (width !== null || height !== null) {
-        throw new CartError(
-          "Dimensions are not required for this product.",
-        );
-      }
-
-      const existingItem = await tx.cartItem.findFirst({
-        where: {
-          cartId: userCart.id,
-          productId: product.id,
-          width,
-          height,
-        },
-      });
-
-      const newQuantity =
-        Number(existingItem?.quantity ?? 0) + quantity;
-
-      await validateStock(
-        tx,
-        userCart.id,
-        product,
-        existingItem?.id ?? null,
-        newQuantity,
-        width,
-        height,
-      );
-
-      if (existingItem) {
-        await tx.cartItem.update({
-          where: { id: existingItem.id },
-          data: {
-            quantity: newQuantity,
+          select: {
+            id: true,
+            pricingType: true,
+            inventory: {
+              select: {
+                quantity: true,
+              },
+            },
           },
         });
-      } else {
-        await tx.cartItem.create({
-          data: {
+
+        if (!product) {
+          throw new CartError("Product not found or unavailable.", 404);
+        }
+
+        if (product.pricingType === "AREA") {
+          if (width === null || height === null) {
+            throw new CartError(
+              "Width and height are required for this product.",
+            );
+          }
+        } else if (width !== null || height !== null) {
+          throw new CartError("Dimensions are not required for this product.");
+        }
+
+        const existingItem = await tx.cartItem.findFirst({
+          where: {
             cartId: userCart.id,
             productId: product.id,
-            quantity,
             width,
             height,
           },
         });
-      }
-    });
+
+        const newQuantity = Number(existingItem?.quantity ?? 0) + quantity;
+
+        await validateStock(
+          tx,
+          userCart.id,
+          product,
+          existingItem?.id ?? null,
+          newQuantity,
+          width,
+          height,
+        );
+
+        if (existingItem) {
+          await tx.cartItem.update({
+            where: { id: existingItem.id },
+            data: {
+              quantity: newQuantity,
+            },
+          });
+        } else {
+          await tx.cartItem.create({
+            data: {
+              cartId: userCart.id,
+              productId: product.id,
+              quantity,
+              width,
+              height,
+            },
+          });
+        }
+      },
+      {
+        maxWait: 10000,
+        timeout: 15000,
+      },
+    );
 
     const updatedCart = await getCart(req.user!.id);
 
@@ -439,78 +392,77 @@ export const addToCart = async (
 };
 
 // PATCH /api/cart/items/:itemId
-export const updateCartItem = async (
-  req: Request,
-  res: Response,
-) => {
+export const updateCartItem = async (req: Request, res: Response) => {
   try {
     const itemId = getParam(req.params.itemId);
 
-    const quantity = validateQuantity(
-      getPositiveNumber(req.body.quantity),
-    );
+    const quantity = validateQuantity(getPositiveNumber(req.body.quantity));
 
     if (!itemId) {
       throw new CartError("Cart item ID is required.");
     }
 
-    await prisma.$transaction(async (tx) => {
-      const item = await tx.cartItem.findFirst({
-        where: {
-          id: itemId,
-          cart: {
-            userId: req.user!.id,
+    await prisma.$transaction(
+      async (tx) => {
+        const item = await tx.cartItem.findFirst({
+          where: {
+            id: itemId,
+            cart: {
+              userId: req.user!.id,
+            },
           },
-        },
-        include: {
-          product: {
-            select: {
-              id: true,
-              pricingType: true,
-              inventory: {
-                select: {
-                  quantity: true,
+          include: {
+            product: {
+              select: {
+                id: true,
+                pricingType: true,
+                inventory: {
+                  select: {
+                    quantity: true,
+                  },
                 },
               },
             },
           },
-        },
-      });
+        });
 
-      if (!item) {
-        throw new CartError("Cart item not found.", 404);
-      }
+        if (!item) {
+          throw new CartError("Cart item not found.", 404);
+        }
 
-      const width =
-        item.width === null ? null : Number(item.width);
+        const width = item.width === null ? null : Number(item.width);
 
-      const height =
-        item.height === null ? null : Number(item.height);
+        const height = item.height === null ? null : Number(item.height);
 
-      const userCart = await tx.cart.findUnique({
-        where: { userId: req.user!.id },
-        select: { id: true },
-      });
+        const userCart = await tx.cart.findUnique({
+          where: { userId: req.user!.id },
+          select: { id: true },
+        });
 
-      if (!userCart) {
-        throw new CartError("Cart not found.", 404);
-      }
+        if (!userCart) {
+          throw new CartError("Cart not found.", 404);
+        }
 
-      await validateStock(
-        tx,
-        userCart.id,
-        item.product,
-        item.id,
-        quantity,
-        width,
-        height,
-      );
+        await validateStock(
+          tx,
+          userCart.id,
+          item.product,
+          item.id,
+          quantity,
+          width,
+          height,
+        );
 
-      await tx.cartItem.update({
-        where: { id: item.id },
-        data: { quantity },
-      });
-    });
+        await tx.cartItem.update({
+          where: { id: item.id },
+          data: { quantity },
+        });
+      },
+      {
+        maxWait: 10000,
+        timeout: 15000,
+      },
+    );
 
     const updatedCart = await getCart(req.user!.id);
 
@@ -537,10 +489,7 @@ export const updateCartItem = async (
 };
 
 // DELETE /api/cart/items/:itemId
-export const removeCartItem = async (
-  req: Request,
-  res: Response,
-) => {
+export const removeCartItem = async (req: Request, res: Response) => {
   try {
     const itemId = getParam(req.params.itemId);
 
@@ -586,10 +535,7 @@ export const removeCartItem = async (
 };
 
 // DELETE /api/cart
-export const clearCart = async (
-  req: Request,
-  res: Response,
-) => {
+export const clearCart = async (req: Request, res: Response) => {
   try {
     const cart = await prisma.cart.findUnique({
       where: { userId: req.user!.id },

@@ -1,0 +1,217 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BuildMart - Delayed Payment Test</title>
+
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      font-family: Arial, sans-serif;
+      background: #f3f4f6;
+      color: #111827;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 480px;
+      padding: 32px;
+      background: white;
+      border-radius: 14px;
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.08);
+    }
+
+    h1 {
+      margin-top: 0;
+      color: #ea580c;
+    }
+
+    .details {
+      margin: 24px 0;
+      padding: 18px;
+      background: #fff7ed;
+      border-radius: 8px;
+      line-height: 1.8;
+      overflow-wrap: anywhere;
+    }
+
+    button {
+      width: 100%;
+      padding: 14px;
+      border: none;
+      border-radius: 8px;
+      background: #ea580c;
+      color: white;
+      font-size: 16px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    pre {
+      margin-top: 20px;
+      padding: 15px;
+      background: #111827;
+      color: #d1fae5;
+      border-radius: 8px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 12px;
+      min-height: 60px;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="container">
+    <h1>BuildMart</h1>
+    <h2>Delayed Payment Test</h2>
+
+    <div class="details">
+      <strong>Test scenario:</strong> Payment after order cancellation
+
+      <br />
+
+      <strong>Order Number:</strong>
+      BM-20261224-9EEA8818
+
+      <br />
+
+      <strong>Razorpay Order ID:</strong>
+      order_UFvB0tUXjmZRmM
+
+      <br />
+
+      <strong>Amount:</strong>
+      ₹3,363.00
+
+      <br />
+
+      <strong>Environment:</strong>
+      Razorpay Test Mode
+    </div>
+
+    <button id="payButton" onclick="openCheckout()">
+      Open Razorpay Checkout
+    </button>
+
+    <pre id="result">Waiting for payment...</pre>
+  </div>
+
+  <script>
+    const RAZORPAY_KEY_ID = "rzp_test_U9VthyXRRy4WJc";
+
+    const RAZORPAY_ORDER_ID = "order_UFvB0tUXjmZRmM";
+
+    const AMOUNT = 336300;
+
+    function showResult(message, data = null) {
+      const output = document.getElementById("result");
+
+      output.textContent =
+        message +
+        (data ? "\n\n" + JSON.stringify(data, null, 2) : "");
+    }
+
+    function openCheckout() {
+      if (
+        !RAZORPAY_KEY_ID ||
+        RAZORPAY_KEY_ID === "YOUR_RAZORPAY_TEST_KEY_ID"
+      ) {
+        showResult("Please configure your Razorpay Test Key ID first.");
+        return;
+      }
+
+      if (typeof Razorpay === "undefined") {
+        showResult("Razorpay Checkout.js failed to load. Check your internet connection.");
+        return;
+      }
+
+      const button = document.getElementById("payButton");
+
+      button.disabled = true;
+      button.textContent = "Opening Checkout...";
+
+      const options = {
+        key: RAZORPAY_KEY_ID,
+        amount: AMOUNT,
+        currency: "INR",
+
+        name: "BuildMart",
+        description: "Delayed Payment Cancellation Test",
+
+        order_id: RAZORPAY_ORDER_ID,
+
+        handler: function (response) {
+          showResult(
+            "PAYMENT COMPLETED SUCCESSFULLY",
+            {
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_signature: response.razorpay_signature
+            }
+          );
+
+          button.disabled = false;
+          button.textContent = "Payment Completed";
+        },
+
+        modal: {
+          ondismiss: function () {
+            button.disabled = false;
+            button.textContent = "Open Razorpay Checkout";
+
+            showResult("Checkout was closed without completing payment.");
+          }
+        },
+
+        theme: {
+          color: "#ea580c"
+        }
+      };
+
+      try {
+        const razorpay = new Razorpay(options);
+
+        razorpay.on("payment.failed", function (response) {
+          showResult("PAYMENT FAILED", {
+            code: response.error.code,
+            description: response.error.description,
+            reason: response.error.reason
+          });
+
+          button.disabled = false;
+          button.textContent = "Retry Checkout";
+        });
+
+        razorpay.open();
+
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = "Retry Checkout";
+
+        showResult("Unable to open Razorpay Checkout.", {
+          message: error.message
+        });
+      }
+    }
+  </script>
+</body>
+</html>

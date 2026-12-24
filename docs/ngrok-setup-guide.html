@@ -1,0 +1,424 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ngrok Setup Guide | BuildMart</title>
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Arial, sans-serif;
+            background: #f4f6fb;
+            color: #263248;
+            line-height: 1.7;
+        }
+
+        header {
+            background: #172554;
+            color: white;
+            padding: 45px 20px;
+            text-align: center;
+        }
+
+        header h1 {
+            font-size: 32px;
+            margin-bottom: 10px;
+        }
+
+        header p {
+            color: #cbd5e1;
+        }
+
+        .container {
+            max-width: 950px;
+            margin: 35px auto;
+            padding: 0 20px;
+        }
+
+        .intro {
+            background: white;
+            padding: 25px;
+            border-radius: 12px;
+            margin-bottom: 25px;
+            border: 1px solid #e2e8f0;
+        }
+
+        .step {
+            background: white;
+            padding: 25px;
+            border-radius: 12px;
+            margin-bottom: 22px;
+            border: 1px solid #e2e8f0;
+        }
+
+        .step h2 {
+            font-size: 21px;
+            color: #1e40af;
+            margin-bottom: 12px;
+        }
+
+        .step-number {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 30px;
+            height: 30px;
+            background: #2563eb;
+            color: white;
+            border-radius: 50%;
+            font-size: 15px;
+            margin-right: 8px;
+        }
+
+        p {
+            margin-bottom: 12px;
+        }
+
+        ol, ul {
+            padding-left: 25px;
+            margin: 12px 0;
+        }
+
+        li {
+            margin-bottom: 7px;
+        }
+
+        pre {
+            background: #111827;
+            color: #a7f3d0;
+            padding: 18px;
+            border-radius: 8px;
+            overflow-x: auto;
+            margin: 15px 0;
+            font-size: 14px;
+        }
+
+        code {
+            font-family: Consolas, monospace;
+        }
+
+        .note {
+            background: #eff6ff;
+            border-left: 4px solid #3b82f6;
+            padding: 14px;
+            border-radius: 5px;
+            margin-top: 15px;
+        }
+
+        .warning {
+            background: #fff7ed;
+            border-left: 4px solid #f97316;
+            padding: 14px;
+            border-radius: 5px;
+            margin-top: 15px;
+        }
+
+        .success {
+            background: #ecfdf5;
+            border-left: 4px solid #10b981;
+            padding: 14px;
+            border-radius: 5px;
+            margin-top: 15px;
+        }
+
+        a {
+            color: #2563eb;
+            text-decoration: none;
+        }
+
+        a:hover {
+            text-decoration: underline;
+        }
+
+        .output {
+            background: #0f172a;
+            color: #e2e8f0;
+            padding: 18px;
+            border-radius: 8px;
+            margin-top: 12px;
+            font-family: Consolas, monospace;
+            overflow-x: auto;
+        }
+
+        footer {
+            text-align: center;
+            padding: 25px;
+            color: #64748b;
+            font-size: 14px;
+        }
+
+        @media (max-width: 600px) {
+            header h1 {
+                font-size: 25px;
+            }
+
+            .step, .intro {
+                padding: 18px;
+            }
+
+            pre {
+                font-size: 12px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+<header>
+    <h1>ngrok Installation & Setup Guide</h1>
+    <p>Windows Configuration for BuildMart Backend</p>
+</header>
+
+<div class="container">
+
+    <section class="intro">
+        <h2>Introduction</h2>
+        <p>
+            This documentation explains how to install and configure
+            ngrok on a Windows computer and connect it to the
+            BuildMart backend application.
+        </p>
+        <p>
+            ngrok creates a secure public HTTPS tunnel that allows
+            external applications to access a backend running
+            locally on your computer.
+        </p>
+    </section>
+
+    <!-- STEP 1 -->
+
+    <section class="step">
+        <h2><span class="step-number">1</span>Install ngrok</h2>
+
+        <p>
+            Open Command Prompt or PowerShell with an internet
+            connection.
+        </p>
+
+        <p>Execute the following command:</p>
+
+        <pre><code>winget install ngrok -s msstore</code></pre>
+
+        <p>
+            This command installs ngrok using the Microsoft Store
+            package source.
+        </p>
+
+        <div class="note">
+            <strong>Note:</strong> If Windows asks for installation
+            confirmation, accept it and allow the installation
+            to complete.
+        </div>
+
+        <p>
+            Official alternative:
+            <a href="https://ngrok.com/download"
+               target="_blank">Download ngrok for Windows</a>
+        </p>
+    </section>
+
+    <!-- STEP 2 -->
+
+    <section class="step">
+        <h2><span class="step-number">2</span>Verify Installation</h2>
+
+        <p>
+            After installation, close and reopen Command Prompt
+            or PowerShell.
+        </p>
+
+        <p>Run the following command:</p>
+
+        <pre><code>ngrok version</code></pre>
+
+        <div class="success">
+            <strong>Expected Result:</strong>
+            The terminal should display the installed ngrok version.
+        </div>
+    </section>
+
+    <!-- STEP 3 -->
+
+    <section class="step">
+        <h2><span class="step-number">3</span>Create a Free ngrok Account</h2>
+
+        <p>
+            An ngrok account is required to authenticate and
+            configure your local ngrok installation.
+        </p>
+
+        <ol>
+            <li>
+                Visit the
+                <a href="https://dashboard.ngrok.com/signup"
+                   target="_blank">ngrok Sign Up page</a>.
+            </li>
+            <li>Create a free account.</li>
+            <li>Sign in to your account.</li>
+            <li>Navigate to the Your Authtoken section.</li>
+            <li>Copy your authentication token.</li>
+        </ol>
+
+        <div class="warning">
+            <strong>Security Warning:</strong>
+            Keep your authtoken private. Never share it publicly
+            or upload it to GitHub.
+        </div>
+    </section>
+
+    <!-- STEP 4 -->
+
+    <section class="step">
+        <h2><span class="step-number">4</span>Connect Your ngrok Account</h2>
+
+        <p>
+            Open PowerShell and execute the following command:
+        </p>
+
+        <pre><code>ngrok config add-authtoken YOUR_AUTHTOKEN</code></pre>
+
+        <p>
+            Replace <code>YOUR_AUTHTOKEN</code> with the
+            authentication token copied from your ngrok dashboard.
+        </p>
+
+        <div class="success">
+            <strong>Expected Result:</strong>
+            ngrok should confirm that your authentication token
+            has been saved successfully.
+        </div>
+    </section>
+
+    <!-- STEP 5 -->
+
+    <section class="step">
+        <h2><span class="step-number">5</span>Start the BuildMart Backend</h2>
+
+        <p>
+            Open the first terminal window and navigate to the
+            BuildMart backend directory.
+        </p>
+
+        <pre><code>cd C:\projects\buildmart\backend</code></pre>
+
+        <p>Start the backend server:</p>
+
+        <pre><code>npm run dev</code></pre>
+
+        <p>
+            Make sure the backend application starts successfully
+            and listens on port <strong>5000</strong>.
+        </p>
+
+        <div class="note">
+            <strong>Important:</strong>
+            Keep this terminal window open while using ngrok.
+        </div>
+    </section>
+
+    <!-- STEP 6 -->
+
+    <section class="step">
+        <h2><span class="step-number">6</span>Start ngrok Tunnel</h2>
+
+        <p>
+            Open a second terminal window. Keep the backend
+            running in the first terminal.
+        </p>
+
+        <p>Execute the following command:</p>
+
+        <pre><code>ngrok http 5000</code></pre>
+
+        <p>
+            ngrok will create a public HTTPS URL and forward
+            incoming requests to your local backend on port 5000.
+        </p>
+
+        <h3>Expected Terminal Output</h3>
+
+        <div class="output">
+            Session Status       online<br>
+            Forwarding<br><br>
+            https://example.ngrok-free.app<br>
+            &nbsp;&nbsp;&nbsp;&nbsp;-> http://localhost:5000
+        </div>
+
+        <div class="success">
+            <strong>Success!</strong>
+            Your BuildMart backend is now accessible through
+            the generated public HTTPS URL.
+        </div>
+
+        <div class="warning">
+            The URL shown above is only an example.
+            Your actual ngrok URL will be different.
+        </div>
+    </section>
+
+    <!-- STEP 7 -->
+
+    <section class="step">
+        <h2><span class="step-number">7</span>Verify the Public URL</h2>
+
+        <p>
+            Copy the HTTPS forwarding URL displayed in the ngrok
+            terminal.
+        </p>
+
+        <p>
+            Open it in your browser or use it in your frontend
+            application to test backend connectivity.
+        </p>
+
+        <div class="note">
+            <strong>Example:</strong><br>
+            https://example.ngrok-free.app
+        </div>
+
+        <p>
+            Replace the example address with your actual
+            forwarding URL. Test a valid backend API endpoint
+            to confirm connectivity.
+        </p>
+    </section>
+
+    <!-- SUMMARY -->
+
+    <section class="step">
+        <h2>Final Setup Summary</h2>
+
+        <ol>
+            <li>Install ngrok on Windows.</li>
+            <li>Verify the installation.</li>
+            <li>Create an ngrok account.</li>
+            <li>Configure the authentication token.</li>
+            <li>Start the BuildMart backend on port 5000.</li>
+            <li>Run ngrok on port 5000.</li>
+            <li>Copy and test the public HTTPS URL.</li>
+        </ol>
+
+        <div class="success">
+            <strong>Setup Completed!</strong>
+            ngrok is configured to expose your local BuildMart
+            backend through a public HTTPS tunnel.
+        </div>
+    </section>
+
+</div>
+
+<footer>
+    <p>BuildMart Project Documentation</p>
+    <p>ngrok Installation & Configuration Guide | Windows</p>
+</footer>
+
+</body>
+</html>

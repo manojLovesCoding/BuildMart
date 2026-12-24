@@ -1,10 +1,13 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Razorpay from "razorpay";
 import prisma from "../config/prisma.js";
+import { PaymentProcessingError, processCapturedPayment, } from "../services/payment.service.js";
+import { requestRazorpayRefund } from "../services/refund.service.js";
 class PaymentError extends Error {
     statusCode;
     constructor(message, statusCode = 400) {
         super(message);
+        this.name = "PaymentError";
         this.statusCode = statusCode;
     }
 }
@@ -31,7 +34,7 @@ export const verifyRazorpayPayment = async (req, res) => {
                 message: "Authentication required.",
             });
         }
-        const { razorpay_order_id, razorpay_payment_id, razorpay_signature, } = req.body;
+        const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
         if (typeof razorpay_order_id !== "string" ||
             typeof razorpay_payment_id !== "string" ||
             typeof razorpay_signature !== "string") {
@@ -49,11 +52,7 @@ export const verifyRazorpayPayment = async (req, res) => {
                 },
             },
             include: {
-                order: {
-                    include: {
-                        items: true,
-                    },
-                },
+                order: true,
             },
         });
         if (!payment) {
@@ -61,18 +60,6 @@ export const verifyRazorpayPayment = async (req, res) => {
                 success: false,
                 message: "Payment record not found.",
             });
-        }
-        // Make repeated successful verification requests safe.
-        if (payment.status === "PAID") {
-            return res.status(200).json({
-                success: true,
-                message: "Payment has already been verified.",
-                order: payment.order,
-            });
-        }
-        if (payment.status !== "PENDING" ||
-            payment.order.status === "CANCELLED") {
-            throw new PaymentError("This payment cannot be verified.", 400);
         }
         // Verify the signature using the server-side secret.
         const generatedSignature = createHmac("sha256", keySecret)
@@ -84,7 +71,7 @@ export const verifyRazorpayPayment = async (req, res) => {
             !timingSafeEqual(generatedBuffer, receivedBuffer)) {
             throw new PaymentError("Payment signature verification failed.", 400);
         }
-        // Confirm the payment is captured and matches our order amount.
+        // Confirm the payment with Razorpay.
         const gatewayPayment = await instance.payments.fetch(razorpay_payment_id);
         if (gatewayPayment.order_id !== razorpay_order_id ||
             gatewayPayment.status !== "captured" ||
@@ -92,101 +79,53 @@ export const verifyRazorpayPayment = async (req, res) => {
             gatewayPayment.amount !== Math.round(Number(payment.amount) * 100)) {
             throw new PaymentError("Payment has not been captured or the payment details do not match.", 400);
         }
-        const updatedOrder = await prisma.$transaction(async (tx) => {
-            // Recheck payment status inside the transaction.
-            const currentPayment = await tx.payment.findUnique({
-                where: {
-                    id: payment.id,
-                },
+        // Shared processing prevents duplicate stock deductions.
+        const result = await processCapturedPayment(payment.id, razorpay_payment_id);
+        if (result.status === "REFUNDED") {
+            return res.status(200).json({
+                success: true,
+                message: "This payment has already been refunded.",
+                order: result.order,
             });
-            if (!currentPayment) {
-                throw new PaymentError("Payment record not found.", 404);
-            }
-            if (currentPayment.status === "PAID") {
-                return payment.order;
-            }
-            if (currentPayment.status !== "PENDING") {
-                throw new PaymentError("Payment is no longer pending.", 400);
-            }
-            // Calculate the stock required by each product.
-            const requiredStock = new Map();
-            for (const item of payment.order.items) {
-                if (!item.productId) {
-                    throw new PaymentError(`Product information is missing for ${item.productName}.`, 400);
-                }
-                const quantity = item.area !== null
-                    ? Number(item.area)
-                    : Number(item.quantity);
-                if (!Number.isFinite(quantity) || quantity <= 0) {
-                    throw new PaymentError(`Invalid stock quantity for ${item.productName}.`, 400);
-                }
-                requiredStock.set(item.productId, (requiredStock.get(item.productId) ?? 0) + quantity);
-            }
-            // Deduct stock only after successful payment verification.
-            for (const [productId, quantity] of requiredStock.entries()) {
-                const inventoryUpdate = await tx.inventory.updateMany({
-                    where: {
-                        productId,
-                        quantity: {
-                            gte: quantity,
-                        },
-                    },
-                    data: {
-                        quantity: {
-                            decrement: quantity,
-                        },
-                    },
-                });
-                if (inventoryUpdate.count !== 1) {
-                    throw new PaymentError("Insufficient stock to complete this order. Please contact support.", 409);
-                }
-                await tx.stockMovement.create({
-                    data: {
-                        productId,
-                        type: "SALE",
-                        quantity,
-                        reference: payment.order.orderNumber,
-                        notes: `Stock deducted after successful payment for order ${payment.order.orderNumber}.`,
-                    },
+        }
+        /*
+         * A captured payment for a cancelled order must be refunded.
+         * Use the shared refund service so cancellation and late-payment
+         * handling use the same idempotency key.
+         */
+        if (result.status === "REFUND_REQUIRED") {
+            try {
+                const refund = await requestRazorpayRefund(payment.id, razorpay_payment_id);
+                return res.status(refund.status === "REFUNDED" ? 200 : 202).json({
+                    success: true,
+                    message: refund.status === "REFUNDED"
+                        ? "The order was cancelled and the payment has been refunded."
+                        : "The order was cancelled. Your refund is being processed.",
+                    order: result.order,
+                    paymentStatus: refund.status,
+                    refundId: refund.refundId,
                 });
             }
-            // Mark payment as paid.
-            await tx.payment.update({
-                where: {
-                    id: payment.id,
-                },
-                data: {
-                    status: "PAID",
-                    gatewayPaymentId: razorpay_payment_id,
-                    transactionId: razorpay_payment_id,
-                },
-            });
-            // Clear the customer's cart after successful payment.
-            const cart = await tx.cart.findUnique({
-                where: {
-                    userId,
-                },
-                select: {
-                    id: true,
-                },
-            });
-            if (cart) {
-                await tx.cartItem.deleteMany({
-                    where: {
-                        cartId: cart.id,
-                    },
+            catch (refundError) {
+                console.error("Razorpay late-payment refund error:", refundError);
+                // The payment remains REFUND_PENDING for reconciliation.
+                return res.status(202).json({
+                    success: true,
+                    message: "The order is cancelled, but your refund is still pending processing.",
+                    order: result.order,
+                    paymentStatus: "REFUND_PENDING",
                 });
             }
-            return payment.order;
-        });
+        }
         return res.status(200).json({
             success: true,
             message: "Payment verified successfully.",
-            order: updatedOrder,
+            order: result.order,
         });
     }
     catch (error) {
-        if (error instanceof PaymentError) {
+        if (error instanceof PaymentError ||
+            error instanceof PaymentProcessingError) {
             return res.status(error.statusCode).json({
                 success: false,
                 message: error.message,

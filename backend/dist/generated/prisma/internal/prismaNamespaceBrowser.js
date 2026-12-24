@@ -53,7 +53,8 @@ export const ModelName = {
     Payment: 'Payment',
     Supplier: 'Supplier',
     Purchase: 'Purchase',
-    PurchaseItem: 'PurchaseItem'
+    PurchaseItem: 'PurchaseItem',
+    RazorpayWebhookEvent: 'RazorpayWebhookEvent'
 };
 /*
  * Enums
@@ -234,6 +235,20 @@ export const PurchaseItemScalarFieldEnum = {
     quantity: 'quantity',
     unitPrice: 'unitPrice',
     totalPrice: 'totalPrice'
+};
+export const RazorpayWebhookEventScalarFieldEnum = {
+    id: 'id',
+    eventId: 'eventId',
+    eventType: 'eventType',
+    status: 'status',
+    gatewayOrderId: 'gatewayOrderId',
+    gatewayPaymentId: 'gatewayPaymentId',
+    gatewayRefundId: 'gatewayRefundId',
+    attempts: 'attempts',
+    lastError: 'lastError',
+    receivedAt: 'receivedAt',
+    processedAt: 'processedAt',
+    updatedAt: 'updatedAt'
 };
 export const SortOrder = {
     asc: 'asc',

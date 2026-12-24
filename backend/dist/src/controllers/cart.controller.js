@@ -62,10 +62,7 @@ const getCart = async (userId) => {
                                     altText: true,
                                     isPrimary: true,
                                 },
-                                orderBy: [
-                                    { isPrimary: "desc" },
-                                    { createdAt: "asc" },
-                                ],
+                                orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
                             },
                             inventory: {
                                 select: {
@@ -83,27 +80,18 @@ const getCart = async (userId) => {
         const quantity = Number(item.quantity);
         const width = item.width === null ? null : Number(item.width);
         const height = item.height === null ? null : Number(item.height);
-        const areaPerUnit = width !== null && height !== null
-            ? (width * height) / 144
-            : null;
-        const totalArea = areaPerUnit !== null
-            ? areaPerUnit * quantity
-            : null;
+        const areaPerUnit = width !== null && height !== null ? (width * height) / 144 : null;
+        const totalArea = areaPerUnit !== null ? areaPerUnit * quantity : null;
         const unitPrice = Number(item.product.price);
-        const subtotal = roundMoney(unitPrice *
-            (totalArea !== null ? totalArea : quantity));
+        const subtotal = roundMoney(unitPrice * (totalArea !== null ? totalArea : quantity));
         return {
             id: item.id,
             productId: item.productId,
             quantity,
             width,
             height,
-            areaPerUnit: areaPerUnit === null
-                ? null
-                : Number(areaPerUnit.toFixed(3)),
-            totalArea: totalArea === null
-                ? null
-                : Number(totalArea.toFixed(3)),
+            areaPerUnit: areaPerUnit === null ? null : Number(areaPerUnit.toFixed(3)),
+            totalArea: totalArea === null ? null : Number(totalArea.toFixed(3)),
             unitPrice,
             subtotal,
             product: {
@@ -196,9 +184,7 @@ export const getMyCart = async (req, res) => {
 // POST /api/cart/items
 export const addToCart = async (req, res) => {
     try {
-        const productId = typeof req.body.productId === "string"
-            ? req.body.productId.trim()
-            : "";
+        const productId = typeof req.body.productId === "string" ? req.body.productId.trim() : "";
         const rawQuantity = req.body.quantity;
         const rawWidth = req.body.width;
         const rawHeight = req.body.height;
@@ -287,6 +273,9 @@ export const addToCart = async (req, res) => {
                     },
                 });
             }
+        }, {
+            maxWait: 10000,
+            timeout: 15000,
         });
         const updatedCart = await getCart(req.user.id);
         return res.status(200).json({
@@ -356,6 +345,9 @@ export const updateCartItem = async (req, res) => {
                 where: { id: item.id },
                 data: { quantity },
             });
+        }, {
+            maxWait: 10000,
+            timeout: 15000,
         });
         const updatedCart = await getCart(req.user.id);
         return res.status(200).json({

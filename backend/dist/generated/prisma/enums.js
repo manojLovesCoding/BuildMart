@@ -69,3 +69,9 @@ export const PurchaseStatus = {
     RECEIVED: 'RECEIVED',
     CANCELLED: 'CANCELLED'
 };
+export const RazorpayWebhookStatus = {
+    RECEIVED: 'RECEIVED',
+    PROCESSING: 'PROCESSING',
+    PROCESSED: 'PROCESSED',
+    FAILED: 'FAILED'
+};

@@ -11,6 +11,7 @@ import categoryRoutes from "./routes/category.routes.js";
 import productRoutes from "./routes/product.routes.js";
 import cartRoutes from "./routes/cart.routes.js";
 import checkoutRoutes from "./routes/checkout.routes.js";
+import { handleRazorpayWebhook } from "./controllers/webhook.controller.js";
 
 const app = express();
 
@@ -23,6 +24,15 @@ app.use(
   }),
 );
 
+// Razorpay webhook must receive the original raw request body.
+// IMPORTANT: Register this BEFORE express.json().
+app.post(
+  "/api/webhooks/razorpay",
+  express.raw({ type: "application/json" }),
+  handleRazorpayWebhook,
+);
+
+// General request body middleware
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
@@ -56,6 +66,7 @@ app.use("/api/products", productRoutes);
 // Customer shopping cart routes
 app.use("/api/cart", cartRoutes);
 
+// Customer checkout routes
 app.use("/api/checkout", checkoutRoutes);
 
 export default app;

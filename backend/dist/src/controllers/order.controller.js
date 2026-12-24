@@ -1,5 +1,5 @@
-import Razorpay from "razorpay";
 import prisma from "../config/prisma.js";
+import { requestRazorpayRefund } from "../services/refund.service.js";
 class OrderError extends Error {
     statusCode;
     constructor(message, statusCode = 400) {
@@ -18,17 +18,6 @@ const getOrderId = (req) => {
     const param = req.params.id;
     return Array.isArray(param) ? (param[0] ?? "") : param;
 };
-const getRazorpayInstance = () => {
-    const keyId = process.env.RAZORPAY_KEY_ID;
-    const keySecret = process.env.RAZORPAY_KEY_SECRET;
-    if (!keyId || !keySecret) {
-        throw new Error("Razorpay credentials are not configured");
-    }
-    return new Razorpay({
-        key_id: keyId,
-        key_secret: keySecret,
-    });
-};
 /**
  * GET /api/orders
  * Get all orders belonging to the logged-in customer.
@@ -44,12 +33,8 @@ export const getMyOrders = async (req, res) => {
             return;
         }
         const orders = await prisma.order.findMany({
-            where: {
-                userId,
-            },
-            orderBy: {
-                createdAt: "desc",
-            },
+            where: { userId },
+            orderBy: { createdAt: "desc" },
             select: {
                 id: true,
                 orderNumber: true,
@@ -63,9 +48,7 @@ export const getMyOrders = async (req, res) => {
                 cancellationReason: true,
                 createdAt: true,
                 payments: {
-                    orderBy: {
-                        createdAt: "desc",
-                    },
+                    orderBy: { createdAt: "desc" },
                     select: {
                         id: true,
                         method: true,
@@ -75,9 +58,7 @@ export const getMyOrders = async (req, res) => {
                     },
                 },
                 _count: {
-                    select: {
-                        items: true,
-                    },
+                    select: { items: true },
                 },
             },
         });
@@ -124,9 +105,7 @@ export const getMyOrderById = async (req, res) => {
             include: {
                 items: true,
                 payments: {
-                    orderBy: {
-                        createdAt: "desc",
-                    },
+                    orderBy: { createdAt: "desc" },
                 },
                 address: true,
             },
@@ -182,10 +161,40 @@ export const cancelMyOrder = async (req, res) => {
             return;
         }
         /*
-         * Step 1: Cancel the order and restore deducted stock
-         * inside one database transaction.
+         * TEMPORARY DIAGNOSTIC:
+         * Compare the authenticated user ID with the actual order owner.
+         */
+        const orderOwner = await prisma.order.findUnique({
+            where: {
+                id: orderId,
+            },
+            select: {
+                userId: true,
+                status: true,
+            },
+        });
+        console.log("CANCELLATION AUTH CHECK:", {
+            orderId,
+            authenticatedUserId: userId,
+            orderOwnerUserId: orderOwner?.userId ?? null,
+            orderStatus: orderOwner?.status ?? null,
+            userMatches: orderOwner?.userId === userId,
+        });
+        /*
+         * Step 1: Lock the order, then its payment.
+         * Payment capture uses the same locking order.
          */
         const cancellation = await prisma.$transaction(async (tx) => {
+            const lockedOrders = await tx.$queryRaw `
+          SELECT "id"
+          FROM "Order"
+          WHERE "id" = ${orderId}
+            AND "userId" = ${userId}
+          FOR UPDATE
+        `;
+            if (lockedOrders.length !== 1) {
+                throw new OrderError("Order not found", 404);
+            }
             const order = await tx.order.findFirst({
                 where: {
                     id: orderId,
@@ -193,37 +202,45 @@ export const cancelMyOrder = async (req, res) => {
                 },
                 include: {
                     payments: {
-                        orderBy: {
-                            createdAt: "desc",
-                        },
+                        orderBy: { createdAt: "desc" },
                     },
                 },
             });
             if (!order) {
                 throw new OrderError("Order not found", 404);
             }
-            if (!CANCELLABLE_STATUSES.includes(order.status)) {
-                throw new OrderError(`This order cannot be cancelled because its status is ${order.status}`, 409);
-            }
             const payment = order.payments[0];
             if (!payment) {
                 throw new OrderError("Payment record not found", 400);
             }
-            const needsRefund = payment.method === "ONLINE" && payment.status === "PAID";
-            if (needsRefund && !payment.gatewayPaymentId) {
+            await tx.$queryRaw `
+          SELECT "id"
+          FROM "Payment"
+          WHERE "id" = ${payment.id}
+          FOR UPDATE
+        `;
+            // Reload payment after acquiring the lock.
+            const latestPayment = await tx.payment.findUnique({
+                where: {
+                    id: payment.id,
+                },
+            });
+            if (!latestPayment) {
+                throw new OrderError("Payment record not found", 404);
+            }
+            if (!CANCELLABLE_STATUSES.includes(order.status)) {
+                throw new OrderError(`This order cannot be cancelled because its status is ${order.status}`, 409);
+            }
+            const needsRefund = latestPayment.method === "ONLINE" && latestPayment.status === "PAID";
+            if (needsRefund && !latestPayment.gatewayPaymentId) {
                 throw new OrderError("Razorpay payment ID is missing. Please contact support.", 400);
             }
             /*
-             * Conditional update prevents duplicate cancellation
-             * and duplicate stock restoration.
+             * Mark the order cancelled.
              */
-            const updatedOrder = await tx.order.updateMany({
+            await tx.order.update({
                 where: {
                     id: order.id,
-                    userId,
-                    status: {
-                        in: [...CANCELLABLE_STATUSES],
-                    },
                 },
                 data: {
                     status: "CANCELLED",
@@ -231,12 +248,8 @@ export const cancelMyOrder = async (req, res) => {
                     cancellationReason: reason,
                 },
             });
-            if (updatedOrder.count !== 1) {
-                throw new OrderError("This order has already been cancelled or can no longer be cancelled", 409);
-            }
             /*
-             * Find stock movements associated with this order.
-             * Restore only stock that was previously deducted.
+             * Restore only stock previously deducted for this order.
              */
             const movements = await tx.stockMovement.findMany({
                 where: {
@@ -266,7 +279,9 @@ export const cancelMyOrder = async (req, res) => {
                 }
                 stockByProduct.set(movement.productId, current);
             }
-            for (const [productId, quantities] of stockByProduct) {
+            const productIds = [...stockByProduct.keys()].sort();
+            for (const productId of productIds) {
+                const quantities = stockByProduct.get(productId);
                 const restoreQuantity = quantities.sold - quantities.returned;
                 if (restoreQuantity <= 0) {
                     continue;
@@ -287,24 +302,21 @@ export const cancelMyOrder = async (req, res) => {
                         type: "RETURN",
                         quantity: restoreQuantity,
                         reference: order.orderNumber,
-                        notes: `Stock restored due to cancellation of order ${order.orderNumber}`,
+                        notes: `Stock restored due to cancellation of order ${order.orderNumber}.`,
                     },
                 });
             }
-            /*
-             * Update payment status.
-             */
-            let newPaymentStatus = payment.status;
+            let newPaymentStatus = latestPayment.status;
             if (needsRefund) {
                 newPaymentStatus = "REFUND_PENDING";
             }
-            else if (payment.status === "PENDING" ||
-                payment.status === "COD_PENDING") {
+            else if (latestPayment.status === "PENDING" ||
+                latestPayment.status === "COD_PENDING") {
                 newPaymentStatus = "CANCELLED";
             }
             await tx.payment.update({
                 where: {
-                    id: payment.id,
+                    id: latestPayment.id,
                 },
                 data: {
                     status: newPaymentStatus,
@@ -313,29 +325,34 @@ export const cancelMyOrder = async (req, res) => {
             return {
                 orderId: order.id,
                 orderNumber: order.orderNumber,
-                paymentId: payment.id,
-                gatewayPaymentId: payment.gatewayPaymentId,
-                paymentAmount: Number(payment.amount),
+                paymentId: latestPayment.id,
+                gatewayPaymentId: latestPayment.gatewayPaymentId,
                 paymentStatus: newPaymentStatus,
                 needsRefund,
             };
+        }, {
+            maxWait: 10000,
+            timeout: 20000,
+            isolationLevel: "ReadCommitted",
         });
         /*
-         * Step 2: Request Razorpay refund after the database
-         * transaction has successfully completed.
+         * Step 2: Request refund after the transaction commits.
          */
         if (cancellation.needsRefund) {
-            let refund;
             try {
-                const razorpay = getRazorpayInstance();
-                refund = await razorpay.payments.refund(cancellation.gatewayPaymentId, {
-                    amount: Math.round(cancellation.paymentAmount * 100),
-                    notes: {
-                        orderId: cancellation.orderId,
-                        orderNumber: cancellation.orderNumber,
-                        reason,
-                    },
+                const refund = await requestRazorpayRefund(cancellation.paymentId, cancellation.gatewayPaymentId);
+                const refundCompleted = refund.status === "REFUNDED";
+                res.status(refundCompleted ? 200 : 202).json({
+                    success: true,
+                    message: refundCompleted
+                        ? "Order cancelled successfully. Your refund has been processed."
+                        : "Order cancelled successfully. Your refund is being processed.",
+                    orderId: cancellation.orderId,
+                    orderNumber: cancellation.orderNumber,
+                    paymentStatus: refund.status,
+                    refundId: refund.refundId,
                 });
+                return;
             }
             catch (refundError) {
                 console.error("Razorpay refund request error:", refundError);
@@ -348,48 +365,7 @@ export const cancelMyOrder = async (req, res) => {
                 });
                 return;
             }
-            /*
-             * Mark REFUNDED only when Razorpay reports processed.
-             */
-            const refundCompleted = refund.status === "processed";
-            try {
-                await prisma.payment.update({
-                    where: {
-                        id: cancellation.paymentId,
-                    },
-                    data: {
-                        status: refundCompleted ? "REFUNDED" : "REFUND_PENDING",
-                        gatewayRefundId: refund.id,
-                    },
-                });
-            }
-            catch (databaseError) {
-                console.error("Unable to save Razorpay refund details:", databaseError);
-                res.status(202).json({
-                    success: true,
-                    message: "Order cancelled successfully. Refund processing is being reconciled.",
-                    orderId: cancellation.orderId,
-                    orderNumber: cancellation.orderNumber,
-                    paymentStatus: "REFUND_PENDING",
-                    refundId: refund.id,
-                });
-                return;
-            }
-            res.status(200).json({
-                success: true,
-                message: refundCompleted
-                    ? "Order cancelled successfully. Your refund has been processed."
-                    : "Order cancelled successfully. Your refund is being processed.",
-                orderId: cancellation.orderId,
-                orderNumber: cancellation.orderNumber,
-                paymentStatus: refundCompleted ? "REFUNDED" : "REFUND_PENDING",
-                refundId: refund.id,
-            });
-            return;
         }
-        /*
-         * COD and pending online payment cancellation response.
-         */
         res.status(200).json({
             success: true,
             message: "Order cancelled successfully",
