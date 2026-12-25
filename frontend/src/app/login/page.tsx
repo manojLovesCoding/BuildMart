@@ -39,10 +39,20 @@ export default function LoginPage() {
 
       toast.success(`Welcome back, ${user.name}!`);
 
-      if (user.role === "CUSTOMER") {
-        router.replace("/dashboard");
-      } else {
-        router.replace("/");
+      switch (user.role) {
+        case "ADMIN":
+          router.replace("/admin");
+          break;
+
+        case "MANAGER":
+        case "EMPLOYEE":
+          router.replace("/");
+          break;
+
+        case "CUSTOMER":
+        default:
+          router.replace("/dashboard");
+          break;
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Login failed");

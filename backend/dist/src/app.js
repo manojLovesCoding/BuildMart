@@ -10,6 +10,7 @@ import categoryRoutes from "./routes/category.routes.js";
 import productRoutes from "./routes/product.routes.js";
 import cartRoutes from "./routes/cart.routes.js";
 import checkoutRoutes from "./routes/checkout.routes.js";
+import adminRoutes from "./routes/admin.routes.js";
 import { handleRazorpayWebhook } from "./controllers/webhook.controller.js";
 const app = express();
 app.use(helmet());
@@ -47,4 +48,6 @@ app.use("/api/products", productRoutes);
 app.use("/api/cart", cartRoutes);
 // Customer checkout routes
 app.use("/api/checkout", checkoutRoutes);
+// Admin routes
+app.use("/api/admin", adminRoutes);
 export default app;
