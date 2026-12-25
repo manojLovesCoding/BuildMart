@@ -30,7 +30,7 @@ const navigation = [
     label: "Orders",
     href: "/admin/orders",
     icon: ShoppingBag,
-    available: false,
+    available: true,
   },
   {
     label: "Products",
