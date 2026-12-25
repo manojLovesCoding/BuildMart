@@ -12,7 +12,9 @@ import cartRoutes from "./routes/cart.routes.js";
 import checkoutRoutes from "./routes/checkout.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
 import adminOrderRoutes from "./routes/adminOrder.routes.js";
+import adminProductRoutes from "./routes/adminProduct.routes.js";
 import { handleRazorpayWebhook } from "./controllers/webhook.controller.js";
+import cloudinaryRoutes from "./routes/cloudinary.routes.js";
 const app = express();
 app.use(helmet());
 app.use(cors({
@@ -52,4 +54,6 @@ app.use("/api/checkout", checkoutRoutes);
 // Admin routes
 app.use("/api/admin", adminRoutes);
 app.use("/api/admin/orders", adminOrderRoutes);
+app.use("/api/admin/products", adminProductRoutes);
+app.use("/api/cloudinary", cloudinaryRoutes);
 export default app;

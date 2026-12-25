@@ -36,7 +36,7 @@ const navigation = [
     label: "Products",
     href: "/admin/products",
     icon: Package,
-    available: false,
+    available: true,
   },
   {
     label: "Categories",
@@ -92,6 +92,18 @@ export default function AdminShell({
     }
   };
 
+  const isActiveRoute = (href: string) => {
+    if (href === "/admin") {
+      return pathname === "/admin";
+    }
+
+    return pathname === href || pathname.startsWith(`${href}/`);
+  };
+
+  const currentPage =
+    navigation.find((item) => item.available && isActiveRoute(item.href))
+      ?.label || "Dashboard";
+
   return (
     <div className="min-h-screen bg-stone-100">
       {sidebarOpen && (
@@ -109,7 +121,11 @@ export default function AdminShell({
         } lg:translate-x-0`}
       >
         <div className="flex h-20 items-center justify-between border-b border-white/10 px-6">
-          <Link href="/admin" className="flex items-center gap-3">
+          <Link
+            href="/admin"
+            className="flex items-center gap-3"
+            onClick={() => setSidebarOpen(false)}
+          >
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-600">
               <Store size={22} />
             </div>
@@ -139,7 +155,7 @@ export default function AdminShell({
         <nav className="flex-1 space-y-1 overflow-y-auto px-4">
           {navigation.map((item) => {
             const Icon = item.icon;
-            const active = pathname === item.href;
+            const active = isActiveRoute(item.href);
 
             if (!item.available) {
               return (
@@ -215,7 +231,7 @@ export default function AdminShell({
 
             <div>
               <h1 className="text-lg font-bold text-stone-900">
-                Admin Dashboard
+                {currentPage}
               </h1>
               <p className="hidden text-xs text-stone-500 sm:block">
                 Manage your BuildMart business

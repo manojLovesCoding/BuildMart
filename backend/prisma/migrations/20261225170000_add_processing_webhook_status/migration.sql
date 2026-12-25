@@ -1,0 +1,2 @@
+ALTER TYPE "RazorpayWebhookStatus"
+ADD VALUE IF NOT EXISTS 'PROCESSING';
