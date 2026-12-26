@@ -48,7 +48,7 @@ const navigation = [
     label: "Inventory",
     href: "/admin/inventory",
     icon: Warehouse,
-    available: false,
+    available: true,
   },
   {
     label: "Customers",
