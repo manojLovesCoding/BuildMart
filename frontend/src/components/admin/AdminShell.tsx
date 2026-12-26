@@ -11,6 +11,7 @@ import {
   Warehouse,
   Users,
   Truck,
+  ClipboardList,
   BarChart3,
   Settings,
   Menu,
@@ -61,6 +62,12 @@ const navigation = [
     label: "Suppliers",
     href: "/admin/suppliers",
     icon: Truck,
+    available: true,
+  },
+  {
+    label: "Purchases",
+    href: "/admin/purchases",
+    icon: ClipboardList,
     available: true,
   },
   {
