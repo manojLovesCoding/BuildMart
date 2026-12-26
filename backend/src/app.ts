@@ -14,7 +14,7 @@ import checkoutRoutes from "./routes/checkout.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
 import adminOrderRoutes from "./routes/adminOrder.routes.js";
 import adminProductRoutes from "./routes/adminProduct.routes.js";
-
+import adminCategoryRoutes from "./routes/adminCategory.routes.js";
 import { handleRazorpayWebhook } from "./controllers/webhook.controller.js";
 import cloudinaryRoutes from "./routes/cloudinary.routes.js";
 
@@ -80,6 +80,8 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/admin/orders", adminOrderRoutes);
 
 app.use("/api/admin/products", adminProductRoutes);
+
+app.use("/api/admin/categories", adminCategoryRoutes);
 
 app.use("/api/cloudinary", cloudinaryRoutes);
 

@@ -42,7 +42,7 @@ const navigation = [
     label: "Categories",
     href: "/admin/categories",
     icon: Tags,
-    available: false,
+    available: true,
   },
   {
     label: "Inventory",
