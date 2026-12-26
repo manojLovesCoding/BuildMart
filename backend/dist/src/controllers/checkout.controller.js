@@ -1,8 +1,6 @@
 import { randomBytes } from "node:crypto";
 import Razorpay from "razorpay";
 import prisma from "../config/prisma.js";
-const GST_RATE = 0.18;
-const HOME_DELIVERY_CHARGE = 100;
 class CheckoutError extends Error {
     statusCode;
     constructor(message, statusCode = 400) {
@@ -12,6 +10,43 @@ class CheckoutError extends Error {
 }
 const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 const roundStock = (value) => Math.round((value + Number.EPSILON) * 1000) / 1000;
+export const getCheckoutSettings = async (_req, res) => {
+    try {
+        const settings = await prisma.storeSettings.upsert({
+            where: {
+                id: "default",
+            },
+            update: {},
+            create: {
+                id: "default",
+            },
+            select: {
+                gstRate: true,
+                deliveryCharge: true,
+                allowHomeDelivery: true,
+                allowStorePickup: true,
+                isStoreOpen: true,
+            },
+        });
+        return res.status(200).json({
+            success: true,
+            settings: {
+                gstRate: Number(settings.gstRate),
+                deliveryCharge: Number(settings.deliveryCharge),
+                allowHomeDelivery: settings.allowHomeDelivery,
+                allowStorePickup: settings.allowStorePickup,
+                isStoreOpen: settings.isStoreOpen,
+            },
+        });
+    }
+    catch (error) {
+        console.error("Checkout settings error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to load checkout settings.",
+        });
+    }
+};
 const generateOrderNumber = () => {
     const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
     const suffix = randomBytes(4).toString("hex").toUpperCase();
@@ -76,6 +111,36 @@ export const createCheckout = async (req, res) => {
             razorpayInstance = razorpay.instance;
         }
         const result = await prisma.$transaction(async (tx) => {
+            // Load the persisted store configuration.
+            // Create the default record if settings have not been initialized.
+            const settings = await tx.storeSettings.upsert({
+                where: {
+                    id: "default",
+                },
+                update: {},
+                create: {
+                    id: "default",
+                },
+            });
+            if (!settings.isStoreOpen) {
+                throw new CheckoutError("The store is currently closed and is not accepting new orders.", 409);
+            }
+            if (fulfillmentType === "HOME_DELIVERY" &&
+                !settings.allowHomeDelivery) {
+                throw new CheckoutError("Home delivery is currently unavailable. Please select store pickup.", 409);
+            }
+            if (fulfillmentType === "STORE_PICKUP" && !settings.allowStorePickup) {
+                throw new CheckoutError("Store pickup is currently unavailable. Please select home delivery.", 409);
+            }
+            const gstRate = Number(settings.gstRate);
+            const configuredDeliveryCharge = Number(settings.deliveryCharge);
+            if (!Number.isFinite(gstRate) ||
+                gstRate < 0 ||
+                gstRate > 100 ||
+                !Number.isFinite(configuredDeliveryCharge) ||
+                configuredDeliveryCharge < 0) {
+                throw new CheckoutError("Store pricing settings are invalid. Please contact the store administrator.", 500);
+            }
             const cart = await tx.cart.findUnique({
                 where: { userId },
                 include: {
@@ -162,8 +227,11 @@ export const createCheckout = async (req, res) => {
                     totalPrice: itemSubtotal,
                 });
             }
-            const taxAmount = roundMoney(subtotal * GST_RATE);
-            const deliveryCharge = fulfillmentType === "HOME_DELIVERY" ? HOME_DELIVERY_CHARGE : 0;
+            // Calculate tax and delivery from persisted store settings.
+            const taxAmount = roundMoney(subtotal * (gstRate / 100));
+            const deliveryCharge = fulfillmentType === "HOME_DELIVERY"
+                ? roundMoney(configuredDeliveryCharge)
+                : 0;
             const totalAmount = roundMoney(subtotal + taxAmount + deliveryCharge);
             const orderNumber = generateOrderNumber();
             // COD orders deduct stock immediately.

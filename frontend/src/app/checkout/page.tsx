@@ -87,6 +87,19 @@ interface AddressResponse {
   address?: Address;
 }
 
+interface CheckoutSettings {
+  gstRate: number;
+  deliveryCharge: number;
+  allowHomeDelivery: boolean;
+  allowStorePickup: boolean;
+  isStoreOpen: boolean;
+}
+
+interface CheckoutSettingsResponse {
+  success: boolean;
+  settings: CheckoutSettings;
+}
+
 interface CheckoutResponse {
   success: boolean;
   message: string;
@@ -161,15 +174,15 @@ interface VerifyPaymentResponse {
   };
 }
 
-const GST_RATE = 0.18;
-const HOME_DELIVERY_CHARGE = 100;
-
 const formatCurrency = (amount: number) =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
     maximumFractionDigits: 2,
   }).format(amount);
+
+const roundMoney = (amount: number) =>
+  Math.round((amount + Number.EPSILON) * 100) / 100;
 
 const loadRazorpayScript = (): Promise<boolean> => {
   return new Promise((resolve) => {
@@ -186,11 +199,7 @@ const loadRazorpayScript = (): Promise<boolean> => {
 
     if (existingScript) {
       const checkLoaded = () => {
-        if (window.Razorpay) {
-          resolve(true);
-        } else {
-          resolve(false);
-        }
+        resolve(Boolean(window.Razorpay));
       };
 
       existingScript.addEventListener("load", checkLoaded, {
@@ -226,6 +235,7 @@ function CheckoutContent() {
 
   const [cart, setCart] = useState<Cart | null>(null);
   const [addresses, setAddresses] = useState<Address[]>([]);
+  const [settings, setSettings] = useState<CheckoutSettings | null>(null);
 
   const [selectedAddressId, setSelectedAddressId] = useState("");
   const [fulfillmentType, setFulfillmentType] =
@@ -243,14 +253,23 @@ function CheckoutContent() {
 
     const loadCheckoutData = async () => {
       try {
-        const [cartResponse, addressResponse] = await Promise.all([
-          apiRequest<CartResponse>("/cart"),
-          apiRequest<AddressResponse>("/addresses"),
-        ]);
+        const [cartResponse, addressResponse, settingsResponse] =
+          await Promise.all([
+            apiRequest<CartResponse>("/cart"),
+            apiRequest<AddressResponse>("/addresses"),
+            apiRequest<CheckoutSettingsResponse>("/checkout/settings"),
+          ]);
 
         if (cancelled) return;
 
+        if (!settingsResponse.success || !settingsResponse.settings) {
+          throw new Error("Unable to load store checkout settings.");
+        }
+
+        const checkoutSettings = settingsResponse.settings;
+
         setCart(cartResponse.cart);
+        setSettings(checkoutSettings);
 
         const savedAddresses = addressResponse.addresses || [];
 
@@ -261,6 +280,12 @@ function CheckoutContent() {
         );
 
         setSelectedAddressId(defaultAddress?.id || savedAddresses[0]?.id || "");
+
+        if (checkoutSettings.allowHomeDelivery) {
+          setFulfillmentType("HOME_DELIVERY");
+        } else if (checkoutSettings.allowStorePickup) {
+          setFulfillmentType("STORE_PICKUP");
+        }
       } catch (err) {
         if (!cancelled) {
           setError(
@@ -286,23 +311,58 @@ function CheckoutContent() {
   const subtotal = Number(cart?.subtotal ?? 0);
 
   const taxAmount = useMemo(
-    () => Math.round((subtotal * GST_RATE + Number.EPSILON) * 100) / 100,
-    [subtotal],
+    () => roundMoney(subtotal * ((settings?.gstRate ?? 0) / 100)),
+    [subtotal, settings?.gstRate],
   );
 
   const deliveryCharge =
-    fulfillmentType === "HOME_DELIVERY" ? HOME_DELIVERY_CHARGE : 0;
+    fulfillmentType === "HOME_DELIVERY"
+      ? Number(settings?.deliveryCharge ?? 0)
+      : 0;
 
-  const totalAmount = subtotal + taxAmount + deliveryCharge;
+  const totalAmount = roundMoney(subtotal + taxAmount + deliveryCharge);
 
   const selectedAddress = addresses.find(
     (address) => address.id === selectedAddressId,
   );
 
+  const storeClosed = settings !== null && !settings.isStoreOpen;
+
+  const fulfillmentUnavailable =
+    settings !== null &&
+    !settings.allowHomeDelivery &&
+    !settings.allowStorePickup;
+
+  const canPlaceOrder =
+    settings !== null &&
+    settings.isStoreOpen &&
+    !fulfillmentUnavailable &&
+    (fulfillmentType === "HOME_DELIVERY"
+      ? settings.allowHomeDelivery
+      : settings.allowStorePickup);
+
   const handlePlaceOrder = async () => {
     if (!cart || cart.items.length === 0) {
       toast.error("Your cart is empty.");
       router.push("/cart");
+      return;
+    }
+
+    if (!settings) {
+      toast.error("Checkout settings are unavailable. Please refresh.");
+      return;
+    }
+
+    if (!settings.isStoreOpen) {
+      toast.error("The store is currently closed. Orders cannot be placed.");
+      return;
+    }
+
+    if (
+      (fulfillmentType === "HOME_DELIVERY" && !settings.allowHomeDelivery) ||
+      (fulfillmentType === "STORE_PICKUP" && !settings.allowStorePickup)
+    ) {
+      toast.error("The selected fulfillment method is currently unavailable.");
       return;
     }
 
@@ -454,7 +514,7 @@ function CheckoutContent() {
     );
   }
 
-  if (error && !cart) {
+  if (error && (!cart || !settings)) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center bg-stone-50 px-4 text-center">
         <AlertCircle size={45} className="text-red-500" />
@@ -465,9 +525,17 @@ function CheckoutContent() {
 
         <p className="mt-2 max-w-md text-sm text-stone-500">{error}</p>
 
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="mt-6 rounded-xl bg-orange-600 px-6 py-3 text-sm font-bold text-white hover:bg-orange-700"
+        >
+          Try Again
+        </button>
+
         <Link
           href="/cart"
-          className="mt-6 rounded-xl bg-orange-600 px-6 py-3 text-sm font-bold text-white hover:bg-orange-700"
+          className="mt-4 text-sm font-semibold text-orange-600 hover:text-orange-700"
         >
           Return to Cart
         </Link>
@@ -551,6 +619,37 @@ function CheckoutContent() {
           </p>
         </div>
 
+        {storeClosed && (
+          <div
+            role="alert"
+            className="mb-6 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800"
+          >
+            <AlertCircle size={20} className="mt-0.5 shrink-0" />
+
+            <div>
+              <p className="font-bold">Store currently closed</p>
+              <p className="mt-1">
+                The store is not accepting orders at the moment. Please try
+                again later.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {fulfillmentUnavailable && (
+          <div
+            role="alert"
+            className="mb-6 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800"
+          >
+            <AlertCircle size={20} className="mt-0.5 shrink-0" />
+
+            <p>
+              No fulfillment methods are currently available. Please contact the
+              store for assistance.
+            </p>
+          </div>
+        )}
+
         {error && (
           <div
             role="alert"
@@ -575,191 +674,209 @@ function CheckoutContent() {
                 Choose how you would like to receive your order.
               </p>
 
-              <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => setFulfillmentType("HOME_DELIVERY")}
-                  className={`rounded-xl border-2 p-4 text-left transition ${
-                    fulfillmentType === "HOME_DELIVERY"
-                      ? "border-orange-600 bg-orange-50"
-                      : "border-stone-200 hover:border-orange-200"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <Truck size={25} className="text-orange-600" />
+              <div
+                className={`mt-5 grid gap-4 ${
+                  settings?.allowHomeDelivery && settings.allowStorePickup
+                    ? "sm:grid-cols-2"
+                    : "sm:grid-cols-1"
+                }`}
+              >
+                {settings?.allowHomeDelivery && (
+                  <button
+                    type="button"
+                    onClick={() => setFulfillmentType("HOME_DELIVERY")}
+                    className={`rounded-xl border-2 p-4 text-left transition ${
+                      fulfillmentType === "HOME_DELIVERY"
+                        ? "border-orange-600 bg-orange-50"
+                        : "border-stone-200 hover:border-orange-200"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <Truck size={25} className="text-orange-600" />
 
-                    {fulfillmentType === "HOME_DELIVERY" && (
-                      <CheckCircle2 size={20} className="text-orange-600" />
-                    )}
-                  </div>
+                      {fulfillmentType === "HOME_DELIVERY" && (
+                        <CheckCircle2 size={20} className="text-orange-600" />
+                      )}
+                    </div>
 
-                  <p className="mt-4 font-bold text-stone-900">Home Delivery</p>
+                    <p className="mt-4 font-bold text-stone-900">
+                      Home Delivery
+                    </p>
 
-                  <p className="mt-1 text-sm text-stone-500">
-                    Delivered to your saved address.
-                  </p>
+                    <p className="mt-1 text-sm text-stone-500">
+                      Delivered to your saved address.
+                    </p>
 
-                  <p className="mt-3 text-sm font-bold text-orange-600">
-                    ₹100 delivery charge
-                  </p>
-                </button>
+                    <p className="mt-3 text-sm font-bold text-orange-600">
+                      {Number(settings.deliveryCharge) === 0
+                        ? "Free delivery"
+                        : `${formatCurrency(Number(settings.deliveryCharge))} delivery charge`}
+                    </p>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => setFulfillmentType("STORE_PICKUP")}
-                  className={`rounded-xl border-2 p-4 text-left transition ${
-                    fulfillmentType === "STORE_PICKUP"
-                      ? "border-orange-600 bg-orange-50"
-                      : "border-stone-200 hover:border-orange-200"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <Store size={25} className="text-orange-600" />
+                {settings?.allowStorePickup && (
+                  <button
+                    type="button"
+                    onClick={() => setFulfillmentType("STORE_PICKUP")}
+                    className={`rounded-xl border-2 p-4 text-left transition ${
+                      fulfillmentType === "STORE_PICKUP"
+                        ? "border-orange-600 bg-orange-50"
+                        : "border-stone-200 hover:border-orange-200"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <Store size={25} className="text-orange-600" />
 
-                    {fulfillmentType === "STORE_PICKUP" && (
-                      <CheckCircle2 size={20} className="text-orange-600" />
-                    )}
-                  </div>
+                      {fulfillmentType === "STORE_PICKUP" && (
+                        <CheckCircle2 size={20} className="text-orange-600" />
+                      )}
+                    </div>
 
-                  <p className="mt-4 font-bold text-stone-900">Store Pickup</p>
+                    <p className="mt-4 font-bold text-stone-900">
+                      Store Pickup
+                    </p>
 
-                  <p className="mt-1 text-sm text-stone-500">
-                    Collect your order from the store.
-                  </p>
+                    <p className="mt-1 text-sm text-stone-500">
+                      Collect your order from the store.
+                    </p>
 
-                  <p className="mt-3 text-sm font-bold text-green-600">
-                    Free pickup
-                  </p>
-                </button>
+                    <p className="mt-3 text-sm font-bold text-green-600">
+                      Free pickup
+                    </p>
+                  </button>
+                )}
               </div>
             </section>
 
             {/* Delivery Address */}
-            {fulfillmentType === "HOME_DELIVERY" && (
-              <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="flex items-center gap-3 text-xl font-bold text-stone-900">
-                    <MapPin className="text-orange-600" size={22} />
-                    Delivery Address
-                  </h2>
-
-                  <Link
-                    href="/addresses"
-                    className="text-sm font-bold text-orange-600 hover:text-orange-700"
-                  >
-                    Manage Addresses
-                  </Link>
-                </div>
-
-                <p className="mt-2 text-sm text-stone-500">
-                  Select the address where you want your order delivered.
-                </p>
-
-                {addresses.length === 0 ? (
-                  <div className="mt-5 rounded-xl border border-dashed border-stone-300 p-6 text-center">
-                    <MapPin size={30} className="mx-auto text-stone-400" />
-
-                    <p className="mt-3 font-semibold text-stone-800">
-                      No saved addresses
-                    </p>
-
-                    <p className="mt-1 text-sm text-stone-500">
-                      Add a delivery address before placing your order.
-                    </p>
+            {fulfillmentType === "HOME_DELIVERY" &&
+              settings?.allowHomeDelivery && (
+                <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 className="flex items-center gap-3 text-xl font-bold text-stone-900">
+                      <MapPin className="text-orange-600" size={22} />
+                      Delivery Address
+                    </h2>
 
                     <Link
                       href="/addresses"
-                      className="mt-4 inline-flex rounded-xl bg-orange-600 px-5 py-3 text-sm font-bold text-white hover:bg-orange-700"
+                      className="text-sm font-bold text-orange-600 hover:text-orange-700"
                     >
-                      Add Address
+                      Manage Addresses
                     </Link>
                   </div>
-                ) : (
-                  <div className="mt-5 space-y-3">
-                    {addresses.map((address) => (
-                      <button
-                        type="button"
-                        key={address.id}
-                        onClick={() => setSelectedAddressId(address.id)}
-                        className={`w-full rounded-xl border-2 p-4 text-left transition ${
-                          selectedAddressId === address.id
-                            ? "border-orange-600 bg-orange-50"
-                            : "border-stone-200 hover:border-orange-200"
-                        }`}
-                      >
-                        <div className="flex items-start gap-3">
-                          <div className="mt-1">
-                            <div
-                              className={`flex h-5 w-5 items-center justify-center rounded-full border ${
-                                selectedAddressId === address.id
-                                  ? "border-orange-600"
-                                  : "border-stone-300"
-                              }`}
-                            >
-                              {selectedAddressId === address.id && (
-                                <div className="h-2.5 w-2.5 rounded-full bg-orange-600" />
-                              )}
-                            </div>
-                          </div>
 
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <p className="font-bold text-stone-900">
-                                {address.fullName}
+                  <p className="mt-2 text-sm text-stone-500">
+                    Select the address where you want your order delivered.
+                  </p>
+
+                  {addresses.length === 0 ? (
+                    <div className="mt-5 rounded-xl border border-dashed border-stone-300 p-6 text-center">
+                      <MapPin size={30} className="mx-auto text-stone-400" />
+
+                      <p className="mt-3 font-semibold text-stone-800">
+                        No saved addresses
+                      </p>
+
+                      <p className="mt-1 text-sm text-stone-500">
+                        Add a delivery address before placing your order.
+                      </p>
+
+                      <Link
+                        href="/addresses"
+                        className="mt-4 inline-flex rounded-xl bg-orange-600 px-5 py-3 text-sm font-bold text-white hover:bg-orange-700"
+                      >
+                        Add Address
+                      </Link>
+                    </div>
+                  ) : (
+                    <div className="mt-5 space-y-3">
+                      {addresses.map((address) => (
+                        <button
+                          type="button"
+                          key={address.id}
+                          onClick={() => setSelectedAddressId(address.id)}
+                          className={`w-full rounded-xl border-2 p-4 text-left transition ${
+                            selectedAddressId === address.id
+                              ? "border-orange-600 bg-orange-50"
+                              : "border-stone-200 hover:border-orange-200"
+                          }`}
+                        >
+                          <div className="flex items-start gap-3">
+                            <div className="mt-1">
+                              <div
+                                className={`flex h-5 w-5 items-center justify-center rounded-full border ${
+                                  selectedAddressId === address.id
+                                    ? "border-orange-600"
+                                    : "border-stone-300"
+                                }`}
+                              >
+                                {selectedAddressId === address.id && (
+                                  <div className="h-2.5 w-2.5 rounded-full bg-orange-600" />
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="font-bold text-stone-900">
+                                  {address.fullName}
+                                </p>
+
+                                {address.isDefault && (
+                                  <span className="rounded-full bg-green-50 px-2.5 py-1 text-xs font-semibold text-green-700">
+                                    Default
+                                  </span>
+                                )}
+                              </div>
+
+                              <p className="mt-2 text-sm leading-6 text-stone-600">
+                                {address.addressLine}
+                                <br />
+                                {address.city}, {address.state} -{" "}
+                                {address.postalCode}
+                                <br />
+                                {address.country}
                               </p>
 
-                              {address.isDefault && (
-                                <span className="rounded-full bg-green-50 px-2.5 py-1 text-xs font-semibold text-green-700">
-                                  Default
-                                </span>
-                              )}
+                              <p className="mt-2 text-sm text-stone-500">
+                                Phone: {address.phone}
+                              </p>
                             </div>
-
-                            <p className="mt-2 text-sm leading-6 text-stone-600">
-                              {address.addressLine}
-                              <br />
-                              {address.city}, {address.state} -{" "}
-                              {address.postalCode}
-                              <br />
-                              {address.country}
-                            </p>
-
-                            <p className="mt-2 text-sm text-stone-500">
-                              Phone: {address.phone}
-                            </p>
                           </div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-            )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
 
             {/* Store Pickup Information */}
-            {fulfillmentType === "STORE_PICKUP" && (
-              <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
-                <h2 className="flex items-center gap-3 text-xl font-bold text-stone-900">
-                  <Store size={22} className="text-orange-600" />
-                  Store Pickup
-                </h2>
+            {fulfillmentType === "STORE_PICKUP" &&
+              settings?.allowStorePickup && (
+                <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+                  <h2 className="flex items-center gap-3 text-xl font-bold text-stone-900">
+                    <Store size={22} className="text-orange-600" />
+                    Store Pickup
+                  </h2>
 
-                <div className="mt-4 rounded-xl bg-stone-50 p-4">
-                  <p className="font-semibold text-stone-900">
-                    Collect your order from the store
-                  </p>
+                  <div className="mt-4 rounded-xl bg-stone-50 p-4">
+                    <p className="font-semibold text-stone-900">
+                      Collect your order from the store
+                    </p>
 
-                  <p className="mt-2 text-sm leading-6 text-stone-500">
-                    Your order will be prepared for collection. You can track
-                    its status from your My Orders page.
-                  </p>
+                    <p className="mt-2 text-sm leading-6 text-stone-500">
+                      Your order will be prepared for collection. You can track
+                      its status from your My Orders page.
+                    </p>
 
-                  <p className="mt-3 text-sm font-bold text-green-600">
-                    No delivery charge
-                  </p>
-                </div>
-              </section>
-            )}
+                    <p className="mt-3 text-sm font-bold text-green-600">
+                      No delivery charge
+                    </p>
+                  </div>
+                </section>
+              )}
 
             {/* Payment Method */}
             <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
@@ -938,7 +1055,9 @@ function CheckoutContent() {
               </div>
 
               <div className="flex justify-between gap-3 text-sm">
-                <span className="text-stone-500">GST (18%)</span>
+                <span className="text-stone-500">
+                  GST ({Number(settings?.gstRate ?? 0)}%)
+                </span>
 
                 <span className="font-semibold text-stone-800">
                   {formatCurrency(taxAmount)}
@@ -989,6 +1108,7 @@ function CheckoutContent() {
               onClick={() => void handlePlaceOrder()}
               disabled={
                 submitting ||
+                !canPlaceOrder ||
                 (fulfillmentType === "HOME_DELIVERY" && !selectedAddressId)
               }
               className="mt-7 flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-4 text-sm font-bold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
@@ -997,6 +1117,11 @@ function CheckoutContent() {
                 <>
                   <LoaderCircle size={19} className="animate-spin" />
                   Placing Order...
+                </>
+              ) : storeClosed ? (
+                <>
+                  Store Closed
+                  <AlertCircle size={18} />
                 </>
               ) : (
                 <>
