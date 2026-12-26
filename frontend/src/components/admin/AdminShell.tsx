@@ -54,7 +54,7 @@ const navigation = [
     label: "Customers",
     href: "/admin/customers",
     icon: Users,
-    available: false,
+    available: true,
   },
   {
     label: "Reports",
