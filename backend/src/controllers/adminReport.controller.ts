@@ -690,44 +690,81 @@ export const getAdminCustomersReport = async (req: Request, res: Response) => {
     const range = getDateRange(req);
     const createdAt = getDateWhere(range);
 
-    const customers = await prisma.user.findMany({
-      where: {
-        role: UserRole.CUSTOMER,
-        createdAt,
-      },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        isActive: true,
-        createdAt: true,
-        orders: {
-          where: {
-            status: {
-              not: OrderStatus.CANCELLED,
-            },
-          },
-          select: {
-            totalAmount: true,
-            payments: {
-              where: {
-                status: {
-                  in: SUCCESSFUL_PAYMENT_STATUSES,
-                },
+    const customerWhere = {
+      role: UserRole.CUSTOMER,
+      createdAt,
+    };
+
+    const [
+      customers,
+      totalMatchingCustomers,
+      totalActiveCustomers,
+      spendingResult,
+    ] = await Promise.all([
+      prisma.user.findMany({
+        where: customerWhere,
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          isActive: true,
+          createdAt: true,
+          orders: {
+            where: {
+              status: {
+                not: OrderStatus.CANCELLED,
               },
-              select: {
-                amount: true,
+            },
+            select: {
+              totalAmount: true,
+              payments: {
+                where: {
+                  status: {
+                    in: SUCCESSFUL_PAYMENT_STATUSES,
+                  },
+                },
+                select: {
+                  amount: true,
+                },
               },
             },
           },
         },
-      },
-      orderBy: {
-        createdAt: "desc",
-      },
-      take: 500,
-    });
+        orderBy: {
+          createdAt: "desc",
+        },
+        take: 500,
+      }),
+
+      prisma.user.count({
+        where: customerWhere,
+      }),
+
+      prisma.user.count({
+        where: {
+          ...customerWhere,
+          isActive: true,
+        },
+      }),
+
+      prisma.payment.aggregate({
+        where: {
+          status: {
+            in: SUCCESSFUL_PAYMENT_STATUSES,
+          },
+          order: {
+            status: {
+              not: OrderStatus.CANCELLED,
+            },
+            user: customerWhere,
+          },
+        },
+        _sum: {
+          amount: true,
+        },
+      }),
+    ]);
 
     const customerRecords = customers.map((customer) => {
       const orderCount = customer.orders.length;
@@ -757,29 +794,7 @@ export const getAdminCustomersReport = async (req: Request, res: Response) => {
       };
     });
 
-    const [totalMatchingCustomers, totalActiveCustomers] = await Promise.all([
-      prisma.user.count({
-        where: {
-          role: UserRole.CUSTOMER,
-          createdAt,
-        },
-      }),
-
-      prisma.user.count({
-        where: {
-          role: UserRole.CUSTOMER,
-          isActive: true,
-          createdAt,
-        },
-      }),
-    ]);
-
-    const totalSpending = roundMoney(
-      customerRecords.reduce(
-        (total, customer) => total + customer.totalSpending,
-        0,
-      ),
-    );
+    const totalSpending = roundMoney(toNumber(spendingResult._sum.amount));
 
     return res.status(200).json({
       success: true,
