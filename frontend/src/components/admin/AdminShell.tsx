@@ -74,7 +74,7 @@ const navigation = [
     label: "Reports",
     href: "/admin/reports",
     icon: BarChart3,
-    available: false,
+    available: true,
   },
   {
     label: "Settings",
