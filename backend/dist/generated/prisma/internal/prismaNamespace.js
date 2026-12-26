@@ -82,7 +82,8 @@ export const ModelName = {
     Supplier: 'Supplier',
     Purchase: 'Purchase',
     PurchaseItem: 'PurchaseItem',
-    RazorpayWebhookEvent: 'RazorpayWebhookEvent'
+    RazorpayWebhookEvent: 'RazorpayWebhookEvent',
+    StoreSettings: 'StoreSettings'
 };
 /**
  * Enums
@@ -277,6 +278,28 @@ export const RazorpayWebhookEventScalarFieldEnum = {
     lastError: 'lastError',
     receivedAt: 'receivedAt',
     processedAt: 'processedAt',
+    updatedAt: 'updatedAt'
+};
+export const StoreSettingsScalarFieldEnum = {
+    id: 'id',
+    storeName: 'storeName',
+    businessName: 'businessName',
+    email: 'email',
+    phone: 'phone',
+    addressLine: 'addressLine',
+    city: 'city',
+    state: 'state',
+    postalCode: 'postalCode',
+    country: 'country',
+    gstin: 'gstin',
+    gstRate: 'gstRate',
+    deliveryCharge: 'deliveryCharge',
+    allowHomeDelivery: 'allowHomeDelivery',
+    allowStorePickup: 'allowStorePickup',
+    isStoreOpen: 'isStoreOpen',
+    currency: 'currency',
+    timezone: 'timezone',
+    createdAt: 'createdAt',
     updatedAt: 'updatedAt'
 };
 export const SortOrder = {

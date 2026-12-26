@@ -393,3 +393,40 @@ model RazorpayWebhookEvent {
   @@index([gatewayPaymentId])
   @@index([gatewayRefundId])
 }
+
+
+
+model StoreSettings {
+  id String @id @default("default")
+
+  // Store profile
+  storeName   String  @default("BuildMart")
+  businessName String?
+  email       String?
+  phone       String?
+
+  // Business address
+  addressLine String?
+  city        String?
+  state       String?
+  postalCode  String?
+  country     String  @default("India")
+
+  // Tax configuration
+  gstin   String?
+  gstRate Decimal @default(18.00) @db.Decimal(5, 2)
+
+  // Delivery configuration
+  deliveryCharge Decimal @default(100.00) @db.Decimal(12, 2)
+
+  // Store preferences
+  allowHomeDelivery Boolean @default(true)
+  allowStorePickup  Boolean @default(true)
+  isStoreOpen       Boolean @default(true)
+
+  currency String @default("INR")
+  timezone String @default("Asia/Kolkata")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

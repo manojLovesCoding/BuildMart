@@ -80,7 +80,7 @@ const navigation = [
     label: "Settings",
     href: "/admin/settings",
     icon: Settings,
-    available: false,
+    available: true,
   },
 ];
 
