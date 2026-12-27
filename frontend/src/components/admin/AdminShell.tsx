@@ -10,6 +10,7 @@ import {
   Tags,
   Warehouse,
   Users,
+  UserCog,
   Truck,
   ClipboardList,
   BarChart3,
@@ -56,6 +57,12 @@ const navigation = [
     label: "Customers",
     href: "/admin/customers",
     icon: Users,
+    available: true,
+  },
+  {
+    label: "Staff",
+    href: "/admin/staff",
+    icon: UserCog,
     available: true,
   },
   {

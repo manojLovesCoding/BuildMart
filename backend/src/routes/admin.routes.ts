@@ -1,5 +1,8 @@
 import { Router } from "express";
+import { UserRole } from "../../generated/prisma/client.js";
+
 import { getAdminDashboard } from "../controllers/admin.controller.js";
+
 import {
   getAdminReportOverview,
   getAdminSalesReport,
@@ -8,12 +11,21 @@ import {
   getAdminPurchasesReport,
   getAdminCustomersReport,
 } from "../controllers/adminReport.controller.js";
+
 import {
   getAdminSettings,
   updateAdminSettings,
 } from "../controllers/adminSettings.controller.js";
+
+import {
+  getAdminStaff,
+  getAdminStaffById,
+  createAdminStaff,
+  updateAdminStaff,
+  updateAdminStaffStatus,
+} from "../controllers/adminStaff.controller.js";
+
 import { authorizeRoles, protect } from "../middleware/auth.middleware.js";
-import { UserRole } from "../../generated/prisma/client.js";
 
 const router = Router();
 
@@ -21,6 +33,13 @@ router.use(protect);
 router.use(authorizeRoles(UserRole.ADMIN));
 
 router.get("/dashboard", getAdminDashboard);
+
+// Staff Management
+router.get("/staff", getAdminStaff);
+router.get("/staff/:id", getAdminStaffById);
+router.post("/staff", createAdminStaff);
+router.patch("/staff/:id/status", updateAdminStaffStatus);
+router.patch("/staff/:id", updateAdminStaff);
 
 // Reports
 router.get("/reports/overview", getAdminReportOverview);
