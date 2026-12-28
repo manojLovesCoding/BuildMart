@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useState, type FormEvent } from "react";
@@ -45,8 +46,11 @@ export default function LoginPage() {
           break;
 
         case "MANAGER":
+          router.replace("/manager");
+          break;
+
         case "EMPLOYEE":
-          router.replace("/");
+          router.replace("/employee");
           break;
 
         case "CUSTOMER":

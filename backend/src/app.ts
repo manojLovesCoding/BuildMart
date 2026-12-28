@@ -19,6 +19,21 @@ import adminInventoryRoutes from "./routes/adminInventory.routes.js";
 import adminCustomerRoutes from "./routes/adminCustomer.routes.js";
 import adminSupplierRoutes from "./routes/adminSupplier.routes.js";
 import adminPurchaseRoutes from "./routes/adminPurchase.routes.js";
+
+import managerRoutes from "./routes/manager/manager.routes.js";
+import managerOrderRoutes from "./routes/manager/managerOrder.routes.js";
+import managerProductRoutes from "./routes/manager/managerProduct.routes.js";
+import managerCategoryRoutes from "./routes/manager/managerCategory.routes.js";
+import managerInventoryRoutes from "./routes/manager/managerInventory.routes.js";
+import managerCustomerRoutes from "./routes/manager/managerCustomer.routes.js";
+import managerSupplierRoutes from "./routes/manager/managerSupplier.routes.js";
+import managerPurchaseRoutes from "./routes/manager/managerPurchase.routes.js";
+
+import employeeRoutes from "./routes/employee/employee.routes.js";
+import employeeOrderRoutes from "./routes/employee/employeeOrder.routes.js";
+import employeeProductRoutes from "./routes/employee/employeeProduct.routes.js";
+import employeeInventoryRoutes from "./routes/employee/employeeInventory.routes.js";
+
 import { handleRazorpayWebhook } from "./controllers/webhook.controller.js";
 import cloudinaryRoutes from "./routes/cloudinary.routes.js";
 
@@ -94,6 +109,21 @@ app.use("/api/admin/customers", adminCustomerRoutes);
 app.use("/api/admin/suppliers", adminSupplierRoutes);
 
 app.use("/api/admin/purchases", adminPurchaseRoutes);
+
+// Manager routes
+app.use("/api/manager", managerRoutes);
+app.use("/api/manager/orders", managerOrderRoutes);
+app.use("/api/manager/products", managerProductRoutes);
+app.use("/api/manager/categories", managerCategoryRoutes);
+app.use("/api/manager/inventory", managerInventoryRoutes);
+app.use("/api/manager/customers", managerCustomerRoutes);
+app.use("/api/manager/suppliers", managerSupplierRoutes);
+app.use("/api/manager/purchases", managerPurchaseRoutes);
+
+app.use("/api/employee", employeeRoutes);
+app.use("/api/employee/orders", employeeOrderRoutes);
+app.use("/api/employee/products", employeeProductRoutes);
+app.use("/api/employee/inventory", employeeInventoryRoutes);
 
 app.use("/api/cloudinary", cloudinaryRoutes);
 
