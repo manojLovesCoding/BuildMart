@@ -1,4 +1,4 @@
-import express, { type ErrorRequestHandler } from "express";
+import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
@@ -38,6 +38,7 @@ import employeeInventoryRoutes from "./routes/employee/employeeInventory.routes.
 
 import { handleRazorpayWebhook } from "./controllers/webhook.controller.js";
 import { apiRateLimiter } from "./middleware/rateLimit.middleware.js";
+import errorHandler from "./middleware/error.middleware.js";
 import cloudinaryRoutes from "./routes/cloudinary.routes.js";
 
 const app = express();
@@ -77,6 +78,7 @@ app.post(
   handleRazorpayWebhook,
 );
 
+// Apply API rate limiting.
 app.use("/api", apiRateLimiter);
 
 // General request body middleware with size limits.
@@ -156,37 +158,7 @@ app.use((_req, res) => {
 });
 
 // Centralized error handler.
-const errorHandler: ErrorRequestHandler = (error, _req, res, next) => {
-  if (res.headersSent) {
-    next(error);
-    return;
-  }
-
-  const errorStatus =
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    typeof error.status === "number"
-      ? error.status
-      : 500;
-
-  const statusCode =
-    errorStatus >= 400 && errorStatus <= 599 ? errorStatus : 500;
-
-  // Keep internal error details out of API responses.
-  const message =
-    statusCode === 413
-      ? "Request body is too large."
-      : statusCode === 400
-        ? "Invalid request."
-        : "Internal server error.";
-
-  res.status(statusCode).json({
-    success: false,
-    message,
-  });
-};
-
+// Must remain after all routes and the 404 handler.
 app.use(errorHandler);
 
 export default app;

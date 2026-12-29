@@ -33,6 +33,7 @@ import employeeProductRoutes from "./routes/employee/employeeProduct.routes.js";
 import employeeInventoryRoutes from "./routes/employee/employeeInventory.routes.js";
 import { handleRazorpayWebhook } from "./controllers/webhook.controller.js";
 import { apiRateLimiter } from "./middleware/rateLimit.middleware.js";
+import errorHandler from "./middleware/error.middleware.js";
 import cloudinaryRoutes from "./routes/cloudinary.routes.js";
 const app = express();
 // Security headers.
@@ -59,6 +60,7 @@ app.post("/api/webhooks/razorpay", express.raw({
     type: "application/json",
     limit: "1mb",
 }), handleRazorpayWebhook);
+// Apply API rate limiting.
 app.use("/api", apiRateLimiter);
 // General request body middleware with size limits.
 app.use(express.json({
@@ -121,28 +123,6 @@ app.use((_req, res) => {
     });
 });
 // Centralized error handler.
-const errorHandler = (error, _req, res, next) => {
-    if (res.headersSent) {
-        next(error);
-        return;
-    }
-    const errorStatus = typeof error === "object" &&
-        error !== null &&
-        "status" in error &&
-        typeof error.status === "number"
-        ? error.status
-        : 500;
-    const statusCode = errorStatus >= 400 && errorStatus <= 599 ? errorStatus : 500;
-    // Keep internal error details out of API responses.
-    const message = statusCode === 413
-        ? "Request body is too large."
-        : statusCode === 400
-            ? "Invalid request."
-            : "Internal server error.";
-    res.status(statusCode).json({
-        success: false,
-        message,
-    });
-};
+// Must remain after all routes and the 404 handler.
 app.use(errorHandler);
 export default app;
