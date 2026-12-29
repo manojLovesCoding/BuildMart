@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ShoppingBag,
@@ -18,6 +18,8 @@ import {
   Clock,
   CheckCircle2,
   XCircle,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { toast } from "react-toastify";
 
@@ -41,12 +43,15 @@ type PaymentStatus =
   | "PAID"
   | "FAILED"
   | "REFUNDED"
+  | "REFUND_PENDING"
   | "COD_PENDING"
   | "COD_COLLECTED";
 
 type PaymentMethod = "COD" | "ONLINE";
-
 type FulfillmentType = "HOME_DELIVERY" | "STORE_PICKUP";
+type OrderFilter = "ALL" | "ACTIVE" | "COMPLETED" | "CANCELLED";
+
+const PAGE_SIZE = 20;
 
 interface Payment {
   id: string;
@@ -100,72 +105,95 @@ interface OrderDetails extends Omit<Order, "_count"> {
   payments: Payment[];
 }
 
+interface OrdersSummary {
+  total: number;
+  active: number;
+  completed: number;
+  cancelled: number;
+}
+
+interface OrdersPagination {
+  page: number;
+  limit: number;
+  totalOrders: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
 interface OrdersResponse {
   success: boolean;
-  message: string;
-  count: number;
+  message?: string;
   orders: Order[];
+  pagination: OrdersPagination;
+  summary: OrdersSummary;
 }
 
 interface OrderDetailsResponse {
   success: boolean;
-  message: string;
+  message?: string;
   order: OrderDetails;
 }
 
-type OrderFilter = "ALL" | "ACTIVE" | "COMPLETED" | "CANCELLED";
+const EMPTY_SUMMARY: OrdersSummary = {
+  total: 0,
+  active: 0,
+  completed: 0,
+  cancelled: 0,
+};
 
-const formatCurrency = (amount: string | number) => {
-  return new Intl.NumberFormat("en-IN", {
+const EMPTY_PAGINATION: OrdersPagination = {
+  page: 1,
+  limit: PAGE_SIZE,
+  totalOrders: 0,
+  totalPages: 0,
+  hasNextPage: false,
+  hasPreviousPage: false,
+};
+
+const formatCurrency = (amount: string | number) =>
+  new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
     maximumFractionDigits: 2,
   }).format(Number(amount));
-};
 
-const formatDate = (date: string) => {
-  return new Date(date).toLocaleDateString("en-IN", {
+const formatDate = (date: string) =>
+  new Date(date).toLocaleDateString("en-IN", {
     day: "2-digit",
     month: "short",
     year: "numeric",
   });
-};
 
-const formatDateTime = (date: string) => {
-  return new Date(date).toLocaleString("en-IN", {
+const formatDateTime = (date: string) =>
+  new Date(date).toLocaleString("en-IN", {
     day: "2-digit",
     month: "short",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   });
-};
 
-const formatLabel = (value: string) => {
-  return value
+const formatLabel = (value: string) =>
+  value
     .toLowerCase()
     .split("_")
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ");
-};
 
 const getOrderStatusStyle = (status: OrderStatus) => {
   switch (status) {
     case "DELIVERED":
     case "COLLECTED":
       return "bg-green-50 text-green-700";
-
     case "CANCELLED":
       return "bg-red-50 text-red-700";
-
     case "SHIPPED":
     case "READY_FOR_PICKUP":
       return "bg-blue-50 text-blue-700";
-
     case "PROCESSING":
     case "PACKED":
       return "bg-purple-50 text-purple-700";
-
     default:
       return "bg-orange-50 text-orange-700";
   }
@@ -176,32 +204,35 @@ const getPaymentStatusStyle = (status: PaymentStatus) => {
     case "PAID":
     case "COD_COLLECTED":
       return "bg-green-50 text-green-700";
-
     case "FAILED":
     case "REFUNDED":
       return "bg-red-50 text-red-700";
-
     default:
       return "bg-amber-50 text-amber-700";
   }
 };
 
-const isCompleted = (status: OrderStatus) => {
-  return status === "DELIVERED" || status === "COLLECTED";
-};
+const getLatestPayment = (payments: Payment[]) => payments?.[0] || null;
 
-const isCancelled = (status: OrderStatus) => {
-  return status === "CANCELLED";
+const getPaymentLabel = (payment: Payment | null) => {
+  if (!payment) return "Payment not recorded";
+
+  return `${formatLabel(payment.method)} · ${formatLabel(payment.status)}`;
 };
 
 function CustomerOrdersContent() {
   const { user } = useAuth();
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const [summary, setSummary] = useState<OrdersSummary>(EMPTY_SUMMARY);
+  const [pagination, setPagination] =
+    useState<OrdersPagination>(EMPTY_PAGINATION);
+
+  const [page, setPage] = useState(1);
+  const [activeFilter, setActiveFilter] = useState<OrderFilter>("ALL");
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-
-  const [activeFilter, setActiveFilter] = useState<OrderFilter>("ALL");
 
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [orderDetails, setOrderDetails] = useState<
@@ -209,43 +240,62 @@ function CustomerOrdersContent() {
   >({});
   const [loadingDetailsId, setLoadingDetailsId] = useState<string | null>(null);
 
-  const fetchOrders = async () => {
+  const fetchOrders = useCallback(async () => {
     try {
       setLoading(true);
       setError("");
 
-      const response = await apiRequest<OrdersResponse>("/orders");
+      const query = new URLSearchParams({
+        page: String(page),
+        limit: String(PAGE_SIZE),
+        status: activeFilter,
+      });
+
+      const response = await apiRequest<OrdersResponse>(
+        `/orders?${query.toString()}`,
+      );
 
       setOrders(response.orders || []);
+      setSummary(response.summary || EMPTY_SUMMARY);
+      setPagination(response.pagination || EMPTY_PAGINATION);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Unable to load your orders.";
-
-      setError(message);
+      setError(
+        err instanceof Error ? err.message : "Unable to load your orders.",
+      );
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, activeFilter]);
 
   useEffect(() => {
-    let isMounted = true;
+    let cancelled = false;
 
     const loadOrders = async () => {
       try {
-        const response = await apiRequest<OrdersResponse>("/orders");
+        const query = new URLSearchParams({
+          page: String(page),
+          limit: String(PAGE_SIZE),
+          status: activeFilter,
+        });
 
-        if (isMounted) {
+        const response = await apiRequest<OrdersResponse>(
+          `/orders?${query.toString()}`,
+        );
+
+        if (!cancelled) {
           setOrders(response.orders || []);
+          setSummary(response.summary || EMPTY_SUMMARY);
+          setPagination(response.pagination || EMPTY_PAGINATION);
           setError("");
         }
       } catch (err) {
-        if (isMounted) {
+        if (!cancelled) {
           setError(
             err instanceof Error ? err.message : "Unable to load your orders.",
           );
         }
       } finally {
-        if (isMounted) {
+        if (!cancelled) {
           setLoading(false);
         }
       }
@@ -254,52 +304,15 @@ function CustomerOrdersContent() {
     void loadOrders();
 
     return () => {
-      isMounted = false;
+      cancelled = true;
     };
-  }, []);
+  }, [page, activeFilter]);
 
-  const filteredOrders = useMemo(() => {
-    switch (activeFilter) {
-      case "ACTIVE":
-        return orders.filter(
-          (order) => !isCompleted(order.status) && !isCancelled(order.status),
-        );
-
-      case "COMPLETED":
-        return orders.filter((order) => isCompleted(order.status));
-
-      case "CANCELLED":
-        return orders.filter((order) => isCancelled(order.status));
-
-      default:
-        return orders;
-    }
-  }, [orders, activeFilter]);
-
-  const filterOptions: {
-    label: string;
-    value: OrderFilter;
-    count: number;
-  }[] = [
-    { label: "All Orders", value: "ALL", count: orders.length },
-    {
-      label: "Active",
-      value: "ACTIVE",
-      count: orders.filter(
-        (order) => !isCompleted(order.status) && !isCancelled(order.status),
-      ).length,
-    },
-    {
-      label: "Completed",
-      value: "COMPLETED",
-      count: orders.filter((order) => isCompleted(order.status)).length,
-    },
-    {
-      label: "Cancelled",
-      value: "CANCELLED",
-      count: orders.filter((order) => isCancelled(order.status)).length,
-    },
-  ];
+  const handleFilterChange = (filter: OrderFilter) => {
+    setActiveFilter(filter);
+    setPage(1);
+    setExpandedOrderId(null);
+  };
 
   const handleToggleDetails = async (orderId: string) => {
     if (expandedOrderId === orderId) {
@@ -309,9 +322,7 @@ function CustomerOrdersContent() {
 
     setExpandedOrderId(orderId);
 
-    if (orderDetails[orderId]) {
-      return;
-    }
+    if (orderDetails[orderId]) return;
 
     try {
       setLoadingDetailsId(orderId);
@@ -328,28 +339,25 @@ function CustomerOrdersContent() {
       toast.error(
         err instanceof Error ? err.message : "Unable to load order details.",
       );
-
       setExpandedOrderId(null);
     } finally {
       setLoadingDetailsId(null);
     }
   };
 
-  const getLatestPayment = (payments: Payment[]) => {
-    return payments?.[0] || null;
-  };
-
-  const getPaymentLabel = (payment: Payment | null) => {
-    if (!payment) {
-      return "Payment not recorded";
-    }
-
-    return `${formatLabel(payment.method)} · ${formatLabel(payment.status)}`;
-  };
+  const filterOptions: {
+    label: string;
+    value: OrderFilter;
+    count: number;
+  }[] = [
+    { label: "All Orders", value: "ALL", count: summary.total },
+    { label: "Active", value: "ACTIVE", count: summary.active },
+    { label: "Completed", value: "COMPLETED", count: summary.completed },
+    { label: "Cancelled", value: "CANCELLED", count: summary.cancelled },
+  ];
 
   return (
     <main className="min-h-screen bg-stone-100">
-      {/* Header */}
       <header className="border-b border-gray-200 bg-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2">
@@ -370,7 +378,6 @@ function CustomerOrdersContent() {
       </header>
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        {/* Page heading */}
         <div className="mb-8">
           <Link
             href="/dashboard"
@@ -407,8 +414,7 @@ function CustomerOrdersContent() {
           </div>
         </div>
 
-        {/* Order summary */}
-        {!loading && !error && orders.length > 0 && (
+        {!loading && !error && summary.total > 0 && (
           <div className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between">
@@ -420,7 +426,7 @@ function CustomerOrdersContent() {
                 </div>
               </div>
               <p className="mt-3 text-3xl font-bold text-gray-900">
-                {orders.length}
+                {summary.total}
               </p>
             </div>
 
@@ -434,12 +440,7 @@ function CustomerOrdersContent() {
                 </div>
               </div>
               <p className="mt-3 text-3xl font-bold text-gray-900">
-                {
-                  orders.filter(
-                    (order) =>
-                      !isCompleted(order.status) && !isCancelled(order.status),
-                  ).length
-                }
+                {summary.active}
               </p>
             </div>
 
@@ -453,28 +454,27 @@ function CustomerOrdersContent() {
                 </div>
               </div>
               <p className="mt-3 text-3xl font-bold text-gray-900">
-                {orders.filter((order) => isCompleted(order.status)).length}
+                {summary.completed}
               </p>
             </div>
           </div>
         )}
 
-        {/* Filters */}
         <section className="mb-6 overflow-x-auto rounded-2xl border border-gray-200 bg-white p-2 shadow-sm">
           <div className="flex min-w-max gap-2">
             {filterOptions.map((filter) => (
               <button
                 key={filter.value}
                 type="button"
-                onClick={() => setActiveFilter(filter.value)}
+                onClick={() => handleFilterChange(filter.value)}
+                disabled={loading}
                 className={`inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition ${
                   activeFilter === filter.value
                     ? "bg-orange-600 text-white shadow-sm"
                     : "text-gray-600 hover:bg-orange-50 hover:text-orange-600"
-                }`}
+                } disabled:cursor-not-allowed disabled:opacity-60`}
               >
                 {filter.label}
-
                 <span
                   className={`rounded-full px-2 py-0.5 text-xs ${
                     activeFilter === filter.value
@@ -489,7 +489,6 @@ function CustomerOrdersContent() {
           </div>
         </section>
 
-        {/* Loading */}
         {loading && (
           <div className="rounded-2xl border border-gray-200 bg-white px-6 py-16 text-center shadow-sm">
             <div className="mx-auto h-10 w-10 animate-spin rounded-full border-4 border-orange-100 border-t-orange-600" />
@@ -502,7 +501,6 @@ function CustomerOrdersContent() {
           </div>
         )}
 
-        {/* Error */}
         {!loading && error && (
           <div className="rounded-2xl border border-red-200 bg-white px-6 py-12 text-center shadow-sm">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-red-50 text-red-600">
@@ -527,8 +525,7 @@ function CustomerOrdersContent() {
           </div>
         )}
 
-        {/* No orders */}
-        {!loading && !error && orders.length === 0 && (
+        {!loading && !error && summary.total === 0 && (
           <div className="rounded-2xl border border-gray-200 bg-white px-6 py-16 text-center shadow-sm">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-orange-50 text-orange-600">
               <ShoppingBag size={30} />
@@ -553,26 +550,21 @@ function CustomerOrdersContent() {
           </div>
         )}
 
-        {/* Filter empty state */}
-        {!loading &&
-          !error &&
-          orders.length > 0 &&
-          filteredOrders.length === 0 && (
-            <div className="rounded-2xl border border-gray-200 bg-white px-6 py-12 text-center shadow-sm">
-              <ClipboardList size={35} className="mx-auto text-gray-300" />
-              <h2 className="mt-4 font-bold text-gray-900">
-                No {activeFilter.toLowerCase()} orders
-              </h2>
-              <p className="mt-2 text-sm text-gray-500">
-                There are no orders in this category.
-              </p>
-            </div>
-          )}
+        {!loading && !error && summary.total > 0 && orders.length === 0 && (
+          <div className="rounded-2xl border border-gray-200 bg-white px-6 py-12 text-center shadow-sm">
+            <ClipboardList size={35} className="mx-auto text-gray-300" />
+            <h2 className="mt-4 font-bold text-gray-900">
+              No {activeFilter.toLowerCase()} orders
+            </h2>
+            <p className="mt-2 text-sm text-gray-500">
+              There are no orders in this category.
+            </p>
+          </div>
+        )}
 
-        {/* Orders list */}
-        {!loading && !error && filteredOrders.length > 0 && (
+        {!loading && !error && orders.length > 0 && (
           <div className="space-y-5">
-            {filteredOrders.map((order) => {
+            {orders.map((order) => {
               const latestPayment = getLatestPayment(order.payments);
               const expanded = expandedOrderId === order.id;
               const details = orderDetails[order.id];
@@ -582,7 +574,6 @@ function CustomerOrdersContent() {
                   key={order.id}
                   className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm transition hover:shadow-md"
                 >
-                  {/* Order card header */}
                   <div className="flex flex-col justify-between gap-4 border-b border-gray-100 p-5 sm:flex-row sm:items-center sm:px-6">
                     <div>
                       <p className="text-xs font-medium uppercase tracking-wider text-gray-400">
@@ -616,7 +607,6 @@ function CustomerOrdersContent() {
                     </div>
                   </div>
 
-                  {/* Order card information */}
                   <div className="grid gap-5 p-5 sm:grid-cols-2 lg:grid-cols-4 sm:px-6">
                     <div>
                       <p className="text-xs font-medium text-gray-400">Items</p>
@@ -663,7 +653,6 @@ function CustomerOrdersContent() {
                     </div>
                   </div>
 
-                  {/* Order actions */}
                   <div className="flex flex-col justify-between gap-3 border-t border-gray-100 bg-stone-50 px-5 py-4 sm:flex-row sm:items-center sm:px-6">
                     <p className="text-xs text-gray-500">
                       {getPaymentLabel(latestPayment)}
@@ -699,7 +688,6 @@ function CustomerOrdersContent() {
                     </div>
                   </div>
 
-                  {/* Expanded order details */}
                   {expanded && (
                     <div className="border-t border-gray-200 p-5 sm:p-6">
                       {loadingDetailsId === order.id && !details ? (
@@ -711,7 +699,6 @@ function CustomerOrdersContent() {
                         </div>
                       ) : details ? (
                         <div className="space-y-7">
-                          {/* Products */}
                           <section>
                             <h4 className="mb-4 flex items-center gap-2 font-bold text-gray-900">
                               <Package size={19} className="text-orange-600" />
@@ -768,7 +755,6 @@ function CustomerOrdersContent() {
                             </div>
                           </section>
 
-                          {/* Address */}
                           {details.fulfillmentType === "HOME_DELIVERY" && (
                             <section>
                               <h4 className="mb-3 flex items-center gap-2 font-bold text-gray-900">
@@ -813,7 +799,6 @@ function CustomerOrdersContent() {
                             </section>
                           )}
 
-                          {/* Price summary */}
                           <section>
                             <h4 className="mb-3 font-bold text-gray-900">
                               Price Summary
@@ -854,7 +839,6 @@ function CustomerOrdersContent() {
                             </div>
                           </section>
 
-                          {/* Payment details */}
                           <section>
                             <h4 className="mb-3 flex items-center gap-2 font-bold text-gray-900">
                               <CreditCard
@@ -901,7 +885,6 @@ function CustomerOrdersContent() {
                             )}
                           </section>
 
-                          {/* Order notes */}
                           {details.notes && (
                             <section>
                               <h4 className="mb-2 font-bold text-gray-900">
@@ -927,7 +910,46 @@ function CustomerOrdersContent() {
           </div>
         )}
 
-        {/* Shopping prompt */}
+        {!loading && !error && pagination.totalPages > 1 && (
+          <div className="mt-8 flex flex-col items-center justify-between gap-4 rounded-2xl border border-gray-200 bg-white p-4 sm:flex-row">
+            <p className="text-sm text-gray-600">
+              Page <span className="font-semibold">{pagination.page}</span> of{" "}
+              <span className="font-semibold">{pagination.totalPages}</span>
+              <span className="ml-2 text-gray-400">
+                ({pagination.totalOrders} orders)
+              </span>
+            </p>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setExpandedOrderId(null);
+                  setPage((current) => Math.max(1, current - 1));
+                }}
+                disabled={!pagination.hasPreviousPage || loading}
+                className="inline-flex items-center gap-2 rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:border-orange-200 hover:text-orange-600 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronLeft size={17} />
+                Previous
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setExpandedOrderId(null);
+                  setPage((current) => current + 1);
+                }}
+                disabled={!pagination.hasNextPage || loading}
+                className="inline-flex items-center gap-2 rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:border-orange-200 hover:text-orange-600 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Next
+                <ChevronRight size={17} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {!loading && !error && (
           <section className="mt-8 flex flex-col gap-4 rounded-2xl border border-orange-100 bg-orange-50 p-6 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4">

@@ -14,27 +14,136 @@ const CANCELLABLE_STATUSES = [
     "PROCESSING",
     "PACKED",
 ];
+const ACTIVE_ORDER_STATUSES = [
+    "PLACED",
+    "CONFIRMED",
+    "PROCESSING",
+    "PACKED",
+    "SHIPPED",
+    "READY_FOR_PICKUP",
+];
+const COMPLETED_ORDER_STATUSES = ["DELIVERED", "COLLECTED"];
+const CANCELLED_ORDER_STATUSES = ["CANCELLED"];
+const DEFAULT_ORDER_PAGE = 1;
+const DEFAULT_ORDER_LIMIT = 20;
+const MAX_ORDER_LIMIT = 50;
+const MAX_ORDER_PAGE = 100000;
+const parsePositiveInteger = (value, defaultValue, maximum) => {
+    if (value === undefined) {
+        return defaultValue;
+    }
+    if (typeof value !== "string" || !/^\d+$/.test(value)) {
+        return null;
+    }
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maximum) {
+        return null;
+    }
+    return parsed;
+};
 const getOrderId = (req) => {
     const param = req.params.id;
     return Array.isArray(param) ? (param[0] ?? "") : param;
 };
 /**
  * GET /api/orders
- * Get all orders belonging to the logged-in customer.
+ * Get paginated orders belonging to the logged-in customer.
  */
-export const getMyOrders = async (req, res) => {
+export const getMyOrders = async (req, res, next) => {
     try {
         const userId = req.user?.id;
         if (!userId) {
             res.status(401).json({
                 success: false,
-                message: "Authentication required",
+                message: "Authentication required.",
             });
             return;
         }
+        const page = parsePositiveInteger(req.query.page, DEFAULT_ORDER_PAGE, MAX_ORDER_PAGE);
+        const limit = parsePositiveInteger(req.query.limit, DEFAULT_ORDER_LIMIT, MAX_ORDER_LIMIT);
+        if (page === null) {
+            res.status(400).json({
+                success: false,
+                message: "Invalid page number.",
+            });
+            return;
+        }
+        if (limit === null) {
+            res.status(400).json({
+                success: false,
+                message: `Limit must be between 1 and ${MAX_ORDER_LIMIT}.`,
+            });
+            return;
+        }
+        // Match the frontend query parameter: status.
+        const statusValue = req.query.status;
+        const validFilters = [
+            "ALL",
+            "ACTIVE",
+            "COMPLETED",
+            "CANCELLED",
+        ];
+        if (statusValue !== undefined &&
+            (typeof statusValue !== "string" ||
+                !validFilters.includes(statusValue))) {
+            res.status(400).json({
+                success: false,
+                message: "Invalid order status filter.",
+            });
+            return;
+        }
+        const filter = (statusValue ?? "ALL");
+        const statusFilter = filter === "ACTIVE"
+            ? { status: { in: [...ACTIVE_ORDER_STATUSES] } }
+            : filter === "COMPLETED"
+                ? { status: { in: [...COMPLETED_ORDER_STATUSES] } }
+                : filter === "CANCELLED"
+                    ? { status: { in: [...CANCELLED_ORDER_STATUSES] } }
+                    : {};
+        const where = {
+            userId,
+            ...statusFilter,
+        };
+        // Retrieve filtered order count and all-order status counts.
+        const [totalOrders, statusCounts] = await Promise.all([
+            prisma.order.count({ where }),
+            prisma.order.groupBy({
+                by: ["status"],
+                where: { userId },
+                _count: {
+                    _all: true,
+                },
+            }),
+        ]);
+        // Summary always represents all customer orders,
+        // regardless of the currently selected filter.
+        const summary = {
+            total: 0,
+            active: 0,
+            completed: 0,
+            cancelled: 0,
+        };
+        for (const item of statusCounts) {
+            const count = item._count._all;
+            summary.total += count;
+            if (ACTIVE_ORDER_STATUSES.includes(item.status)) {
+                summary.active += count;
+            }
+            else if (COMPLETED_ORDER_STATUSES.includes(item.status)) {
+                summary.completed += count;
+            }
+            else if (item.status === "CANCELLED") {
+                summary.cancelled += count;
+            }
+        }
+        const totalPages = Math.max(1, Math.ceil(totalOrders / limit));
+        const currentPage = Math.min(page, totalPages);
+        const skip = (currentPage - 1) * limit;
         const orders = await prisma.order.findMany({
-            where: { userId },
-            orderBy: { createdAt: "desc" },
+            where,
+            skip,
+            take: limit,
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             select: {
                 id: true,
                 orderNumber: true,
@@ -48,7 +157,7 @@ export const getMyOrders = async (req, res) => {
                 cancellationReason: true,
                 createdAt: true,
                 payments: {
-                    orderBy: { createdAt: "desc" },
+                    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                     select: {
                         id: true,
                         method: true,
@@ -58,21 +167,30 @@ export const getMyOrders = async (req, res) => {
                     },
                 },
                 _count: {
-                    select: { items: true },
+                    select: {
+                        items: true,
+                    },
                 },
             },
         });
         res.status(200).json({
             success: true,
+            message: "Orders fetched successfully.",
+            count: totalOrders,
             orders,
+            summary,
+            pagination: {
+                page: currentPage,
+                limit,
+                totalOrders,
+                totalPages,
+                hasNextPage: currentPage < totalPages,
+                hasPreviousPage: currentPage > 1,
+            },
         });
     }
     catch (error) {
-        console.error("Get my orders error:", error);
-        res.status(500).json({
-            success: false,
-            message: "Unable to fetch orders",
-        });
+        next(error);
     }
 };
 /**

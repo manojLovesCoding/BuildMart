@@ -1,117 +1,175 @@
-
-import type { Request, Response } from "express";
+import type { Request, Response, NextFunction } from "express";
 import prisma from "../config/prisma.js";
 
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 12;
+const MAX_LIMIT = 50;
+const MAX_PAGE = 100_000;
+const MAX_SEARCH_LENGTH = 100;
+const MAX_CATEGORY_LENGTH = 100;
+
+const ALLOWED_SORT_OPTIONS = [
+  "newest",
+  "price_asc",
+  "price_desc",
+  "name_asc",
+  "name_desc",
+] as const;
+
+type SortOption = (typeof ALLOWED_SORT_OPTIONS)[number];
+
+class ProductQueryError extends Error {
+  statusCode: number;
+
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = "ProductQueryError";
+    this.statusCode = statusCode;
+  }
+}
+
+const getQueryString = (
+  value: unknown,
+  fieldName: string,
+): string | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (typeof value !== "string") {
+    throw new ProductQueryError(`Invalid ${fieldName} query parameter.`);
+  }
+
+  return value.trim();
+};
+
+const getPositiveInteger = (
+  value: unknown,
+  fieldName: string,
+  defaultValue: number,
+  maximum: number,
+): number => {
+  if (value === undefined) {
+    return defaultValue;
+  }
+
+  if (typeof value !== "string" || !/^\d+$/.test(value)) {
+    throw new ProductQueryError(`Invalid ${fieldName}.`);
+  }
+
+  const parsed = Number(value);
+
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maximum) {
+    throw new ProductQueryError(
+      `${fieldName} must be between 1 and ${maximum}.`,
+    );
+  }
+
+  return parsed;
+};
+
+const getPriceFilter = (
+  value: unknown,
+  fieldName: string,
+): number | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new ProductQueryError(
+      `${fieldName} must be a valid non-negative number.`,
+    );
+  }
+
+  const parsed = Number(value);
+
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 999_999_999) {
+    throw new ProductQueryError(
+      `${fieldName} must be a valid non-negative number.`,
+    );
+  }
+
+  return parsed;
+};
+
 // GET /api/products
-// Fetch active products with search, filters, sorting and pagination
-export const getProducts = async (req: Request, res: Response) => {
+// Fetch active products with search, filters, sorting and pagination.
+export const getProducts = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
-    const search =
-      typeof req.query.search === "string"
-        ? req.query.search.trim()
-        : "";
+    const search = getQueryString(req.query.search, "search") ?? "";
 
-    const category =
-      typeof req.query.category === "string"
-        ? req.query.category.trim()
-        : "";
+    const category = getQueryString(req.query.category, "category") ?? "";
 
-    const pricingType =
-      typeof req.query.pricingType === "string"
-        ? req.query.pricingType.trim().toUpperCase()
-        : "";
+    const pricingType = (
+      getQueryString(req.query.pricingType, "pricingType") ?? ""
+    ).toUpperCase();
 
-    const minPrice =
-      typeof req.query.minPrice === "string"
-        ? Number(req.query.minPrice)
-        : undefined;
+    const sort = getQueryString(req.query.sort, "sort") ?? "newest";
 
-    const maxPrice =
-      typeof req.query.maxPrice === "string"
-        ? Number(req.query.maxPrice)
-        : undefined;
+    const page = getPositiveInteger(
+      req.query.page,
+      "page",
+      DEFAULT_PAGE,
+      MAX_PAGE,
+    );
 
-    const page =
-      typeof req.query.page === "string"
-        ? Number(req.query.page)
-        : 1;
+    const limit = getPositiveInteger(
+      req.query.limit,
+      "limit",
+      DEFAULT_LIMIT,
+      MAX_LIMIT,
+    );
 
-    const limit =
-      typeof req.query.limit === "string"
-        ? Number(req.query.limit)
-        : 12;
+    const minPrice = getPriceFilter(req.query.minPrice, "minPrice");
 
-    const sort =
-      typeof req.query.sort === "string"
-        ? req.query.sort
-        : "newest";
+    const maxPrice = getPriceFilter(req.query.maxPrice, "maxPrice");
 
-    // Validate pagination
-    if (
-      !Number.isInteger(page) ||
-      page < 1 ||
-      !Number.isInteger(limit) ||
-      limit < 1 ||
-      limit > 50
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid page or limit. Limit must be between 1 and 50.",
-      });
+    // Validate search and category lengths.
+    if (search.length > MAX_SEARCH_LENGTH) {
+      throw new ProductQueryError(
+        `Search cannot exceed ${MAX_SEARCH_LENGTH} characters.`,
+      );
     }
 
-    // Validate price filters
-    if (
-      (minPrice !== undefined &&
-        (!Number.isFinite(minPrice) || minPrice < 0)) ||
-      (maxPrice !== undefined &&
-        (!Number.isFinite(maxPrice) || maxPrice < 0))
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Price filters must be valid non-negative numbers",
-      });
+    if (category.length > MAX_CATEGORY_LENGTH) {
+      throw new ProductQueryError(
+        `Category cannot exceed ${MAX_CATEGORY_LENGTH} characters.`,
+      );
     }
 
+    // Validate price filters.
     if (
       minPrice !== undefined &&
       maxPrice !== undefined &&
       minPrice > maxPrice
     ) {
-      return res.status(400).json({
-        success: false,
-        message: "Minimum price cannot be greater than maximum price",
-      });
+      throw new ProductQueryError(
+        "Minimum price cannot be greater than maximum price.",
+      );
     }
 
-    // Validate pricing type
-    if (
-      pricingType &&
-      !["FIXED", "AREA"].includes(pricingType)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid pricing type",
-      });
+    // Validate pricing type.
+    if (pricingType && !["FIXED", "AREA"].includes(pricingType)) {
+      throw new ProductQueryError("Invalid pricing type.");
     }
 
-    // Validate sorting
-    const allowedSortOptions = [
-      "newest",
-      "price_asc",
-      "price_desc",
-      "name_asc",
-      "name_desc",
-    ];
-
-    if (!allowedSortOptions.includes(sort)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid sorting option",
-      });
+    // Validate sorting.
+    if (!ALLOWED_SORT_OPTIONS.includes(sort as SortOption)) {
+      throw new ProductQueryError("Invalid sorting option.");
     }
 
-    // Build product filters
+    const skip = (page - 1) * limit;
+
+    if (!Number.isSafeInteger(skip)) {
+      throw new ProductQueryError("Invalid pagination offset.");
+    }
+
+    // Build product filters.
     const where = {
       isActive: true,
       category: {
@@ -157,21 +215,19 @@ export const getProducts = async (req: Request, res: Response) => {
         : {}),
     };
 
-    // Sorting
+    // Stable sorting prevents inconsistent ordering between pages.
     const orderBy =
       sort === "price_asc"
-        ? { price: "asc" as const }
+        ? [{ price: "asc" as const }, { id: "asc" as const }]
         : sort === "price_desc"
-          ? { price: "desc" as const }
+          ? [{ price: "desc" as const }, { id: "asc" as const }]
           : sort === "name_asc"
-            ? { name: "asc" as const }
+            ? [{ name: "asc" as const }, { id: "asc" as const }]
             : sort === "name_desc"
-              ? { name: "desc" as const }
-              : { createdAt: "desc" as const };
+              ? [{ name: "desc" as const }, { id: "asc" as const }]
+              : [{ createdAt: "desc" as const }, { id: "asc" as const }];
 
-    const skip = (page - 1) * limit;
-
-    // Fetch products and total count
+    // Fetch products and total count.
     const [products, totalProducts] = await Promise.all([
       prisma.product.findMany({
         where,
@@ -202,14 +258,7 @@ export const getProducts = async (req: Request, res: Response) => {
               altText: true,
               isPrimary: true,
             },
-            orderBy: [
-              {
-                isPrimary: "desc",
-              },
-              {
-                createdAt: "asc",
-              },
-            ],
+            orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
           },
 
           inventory: {
@@ -244,31 +293,35 @@ export const getProducts = async (req: Request, res: Response) => {
       },
     });
   } catch (error) {
-    console.error("Get products error:", error);
+    if (error instanceof ProductQueryError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
 
-    return res.status(500).json({
-      success: false,
-      message: "Unable to fetch products",
-    });
+    return next(error);
   }
 };
 
 // GET /api/products/:slug
-// Fetch details of a single active product
+// Fetch details of a single active product.
 export const getProductBySlug = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ) => {
   try {
     const slug = Array.isArray(req.params.slug)
       ? req.params.slug[0]
       : req.params.slug;
 
-    if (!slug) {
-      return res.status(400).json({
-        success: false,
-        message: "Product slug is required",
-      });
+    if (!slug || slug.trim().length === 0) {
+      throw new ProductQueryError("Product slug is required.");
+    }
+
+    if (slug.length > 200) {
+      throw new ProductQueryError("Invalid product slug.");
     }
 
     const product = await prisma.product.findFirst({
@@ -308,14 +361,7 @@ export const getProductBySlug = async (
             altText: true,
             isPrimary: true,
           },
-          orderBy: [
-            {
-              isPrimary: "desc",
-            },
-            {
-              createdAt: "asc",
-            },
-          ],
+          orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
         },
 
         inventory: {
@@ -340,11 +386,13 @@ export const getProductBySlug = async (
       product,
     });
   } catch (error) {
-    console.error("Get product details error:", error);
+    if (error instanceof ProductQueryError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
 
-    return res.status(500).json({
-      success: false,
-      message: "Unable to fetch product details",
-    });
+    return next(error);
   }
 };
