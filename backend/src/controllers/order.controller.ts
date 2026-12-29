@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { Prisma } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
 import { requestRazorpayRefund } from "../services/refund.service.js";
 
@@ -66,7 +67,6 @@ const getOrderId = (req: Request): string => {
   return Array.isArray(param) ? (param[0] ?? "") : param;
 };
 
-
 /**
  * GET /api/orders
  * Get paginated orders belonging to the logged-in customer.
@@ -115,7 +115,6 @@ export const getMyOrders = async (
       return;
     }
 
-    // Match the frontend query parameter: status.
     const statusValue = req.query.status;
 
     const validFilters: OrderFilter[] = [
@@ -153,7 +152,6 @@ export const getMyOrders = async (
       ...statusFilter,
     };
 
-    // Retrieve filtered order count and all-order status counts.
     const [totalOrders, statusCounts] = await Promise.all([
       prisma.order.count({ where }),
 
@@ -166,8 +164,6 @@ export const getMyOrders = async (
       }),
     ]);
 
-    // Summary always represents all customer orders,
-    // regardless of the currently selected filter.
     const summary = {
       total: 0,
       active: 0,
@@ -219,6 +215,7 @@ export const getMyOrders = async (
         cancellationReason: true,
         createdAt: true,
         payments: {
+          take: 1,
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           select: {
             id: true,
@@ -256,7 +253,6 @@ export const getMyOrders = async (
   }
 };
 
-
 /**
  * GET /api/orders/:id
  * Get a single order belonging to the logged-in customer.
@@ -264,6 +260,7 @@ export const getMyOrders = async (
 export const getMyOrderById = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
     const userId = req.user?.id;
@@ -272,7 +269,7 @@ export const getMyOrderById = async (
     if (!userId) {
       res.status(401).json({
         success: false,
-        message: "Authentication required",
+        message: "Authentication required.",
       });
       return;
     }
@@ -280,7 +277,7 @@ export const getMyOrderById = async (
     if (!orderId) {
       res.status(400).json({
         success: false,
-        message: "Order ID is required",
+        message: "Order ID is required.",
       });
       return;
     }
@@ -293,7 +290,7 @@ export const getMyOrderById = async (
       include: {
         items: true,
         payments: {
-          orderBy: { createdAt: "desc" },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         },
         address: true,
       },
@@ -302,7 +299,7 @@ export const getMyOrderById = async (
     if (!order) {
       res.status(404).json({
         success: false,
-        message: "Order not found",
+        message: "Order not found.",
       });
       return;
     }
@@ -312,12 +309,7 @@ export const getMyOrderById = async (
       order,
     });
   } catch (error) {
-    console.error("Get order details error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "Unable to fetch order details",
-    });
+    next(error);
   }
 };
 
@@ -328,6 +320,7 @@ export const getMyOrderById = async (
 export const cancelMyOrder = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
     const userId = req.user?.id;
@@ -336,7 +329,7 @@ export const cancelMyOrder = async (
     if (!userId) {
       res.status(401).json({
         success: false,
-        message: "Authentication required",
+        message: "Authentication required.",
       });
       return;
     }
@@ -344,7 +337,7 @@ export const cancelMyOrder = async (
     if (!orderId) {
       res.status(400).json({
         success: false,
-        message: "Order ID is required",
+        message: "Order ID is required.",
       });
       return;
     }
@@ -355,13 +348,13 @@ export const cancelMyOrder = async (
     if (reason.length < 5 || reason.length > 500) {
       res.status(400).json({
         success: false,
-        message: "Cancellation reason must be between 5 and 500 characters",
+        message: "Cancellation reason must be between 5 and 500 characters.",
       });
       return;
     }
 
     /*
-     * Step 1: Lock the order, then its payment.
+     * Step 1: Lock the order, then its latest payment.
      * Payment capture uses the same locking order.
      */
     const cancellation = await prisma.$transaction(
@@ -375,7 +368,7 @@ export const cancelMyOrder = async (
         `;
 
         if (lockedOrders.length !== 1) {
-          throw new OrderError("Order not found", 404);
+          throw new OrderError("Order not found.", 404);
         }
 
         const order = await tx.order.findFirst({
@@ -383,39 +376,46 @@ export const cancelMyOrder = async (
             id: orderId,
             userId,
           },
-          include: {
-            payments: {
-              orderBy: { createdAt: "desc" },
-            },
+          select: {
+            id: true,
+            orderNumber: true,
+            status: true,
           },
         });
 
         if (!order) {
-          throw new OrderError("Order not found", 404);
+          throw new OrderError("Order not found.", 404);
         }
 
-        const payment = order.payments[0];
+        const paymentReference = await tx.payment.findFirst({
+          where: {
+            orderId: order.id,
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: {
+            id: true,
+          },
+        });
 
-        if (!payment) {
-          throw new OrderError("Payment record not found", 400);
+        if (!paymentReference) {
+          throw new OrderError("Payment record not found.", 400);
         }
 
         await tx.$queryRaw`
           SELECT "id"
           FROM "Payment"
-          WHERE "id" = ${payment.id}
+          WHERE "id" = ${paymentReference.id}
           FOR UPDATE
         `;
 
-        // Reload payment after acquiring the lock.
         const latestPayment = await tx.payment.findUnique({
           where: {
-            id: payment.id,
+            id: paymentReference.id,
           },
         });
 
         if (!latestPayment) {
-          throw new OrderError("Payment record not found", 404);
+          throw new OrderError("Payment record not found.", 404);
         }
 
         if (
@@ -424,7 +424,7 @@ export const cancelMyOrder = async (
           )
         ) {
           throw new OrderError(
-            `This order cannot be cancelled because its status is ${order.status}`,
+            `This order cannot be cancelled because its status is ${order.status}.`,
             409,
           );
         }
@@ -439,9 +439,6 @@ export const cancelMyOrder = async (
           );
         }
 
-        /*
-         * Mark the order cancelled.
-         */
         await tx.order.update({
           where: {
             id: order.id,
@@ -454,51 +451,63 @@ export const cancelMyOrder = async (
         });
 
         /*
-         * Restore only stock previously deducted for this order.
+         * Aggregate SALE and RETURN movements in PostgreSQL.
+         * This avoids loading every stock movement into application memory.
          */
-        const movements = await tx.stockMovement.findMany({
+        const movementGroups = await tx.stockMovement.groupBy({
+          by: ["productId", "type"],
           where: {
             reference: order.orderNumber,
             type: {
               in: ["SALE", "RETURN"],
             },
           },
-          select: {
-            productId: true,
-            type: true,
+          _sum: {
             quantity: true,
           },
         });
 
         const stockByProduct = new Map<
           string,
-          { sold: number; returned: number }
+          {
+            sold: Prisma.Decimal;
+            returned: Prisma.Decimal;
+          }
         >();
 
-        for (const movement of movements) {
+        for (const movement of movementGroups) {
           const current = stockByProduct.get(movement.productId) ?? {
-            sold: 0,
-            returned: 0,
+            sold: new Prisma.Decimal(0),
+            returned: new Prisma.Decimal(0),
           };
 
-          const quantity = Number(movement.quantity);
+          const quantity = movement._sum.quantity ?? new Prisma.Decimal(0);
 
           if (movement.type === "SALE") {
-            current.sold += quantity;
+            current.sold = current.sold.plus(quantity);
           } else if (movement.type === "RETURN") {
-            current.returned += quantity;
+            current.returned = current.returned.plus(quantity);
           }
 
           stockByProduct.set(movement.productId, current);
         }
 
+        /*
+         * Process product IDs in deterministic order to reduce
+         * the risk of concurrent inventory lock conflicts.
+         */
         const productIds = [...stockByProduct.keys()].sort();
 
         for (const productId of productIds) {
-          const quantities = stockByProduct.get(productId)!;
-          const restoreQuantity = quantities.sold - quantities.returned;
+          const quantities = stockByProduct.get(productId);
 
-          if (restoreQuantity <= 0) {
+          if (!quantities) {
+            continue;
+          }
+
+          const restoreQuantity = quantities.sold.minus(quantities.returned);
+
+          if (restoreQuantity.lte(0)) {
             continue;
           }
 
@@ -561,7 +570,7 @@ export const cancelMyOrder = async (
     );
 
     /*
-     * Step 2: Request refund after the transaction commits.
+     * Step 2: Request the refund after the transaction commits.
      */
     if (cancellation.needsRefund) {
       try {
@@ -600,25 +609,12 @@ export const cancelMyOrder = async (
 
     res.status(200).json({
       success: true,
-      message: "Order cancelled successfully",
+      message: "Order cancelled successfully.",
       orderId: cancellation.orderId,
       orderNumber: cancellation.orderNumber,
       paymentStatus: cancellation.paymentStatus,
     });
   } catch (error) {
-    console.error("Cancel order error:", error);
-
-    if (error instanceof OrderError) {
-      res.status(error.statusCode).json({
-        success: false,
-        message: error.message,
-      });
-      return;
-    }
-
-    res.status(500).json({
-      success: false,
-      message: "Unable to cancel order",
-    });
+    next(error);
   }
 };
