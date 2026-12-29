@@ -1,16 +1,31 @@
-import type { Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 import { PaymentStatus, UserRole } from "../../generated/prisma/client.js";
+import type { Prisma } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
 
-export const getAdminDashboard = async (_req: Request, res: Response) => {
+export const getAdminDashboard = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
+    const lowStockWhere: Prisma.InventoryWhereInput = {
+      product: {
+        isActive: true,
+      },
+      quantity: {
+        lte: prisma.inventory.fields.minStock,
+      },
+    };
+
     const [
       totalOrders,
       totalCustomers,
       totalProducts,
       revenueResult,
       recentOrders,
-      inventoryRecords,
+      lowStockCount,
+      lowStockProducts,
     ] = await Promise.all([
       prisma.order.count(),
 
@@ -39,9 +54,7 @@ export const getAdminDashboard = async (_req: Request, res: Response) => {
 
       prisma.order.findMany({
         take: 5,
-        orderBy: {
-          createdAt: "desc",
-        },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: {
           id: true,
           orderNumber: true,
@@ -55,6 +68,8 @@ export const getAdminDashboard = async (_req: Request, res: Response) => {
             },
           },
           payments: {
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: 1,
             select: {
               method: true,
               status: true,
@@ -63,12 +78,14 @@ export const getAdminDashboard = async (_req: Request, res: Response) => {
         },
       }),
 
+      prisma.inventory.count({
+        where: lowStockWhere,
+      }),
+
       prisma.inventory.findMany({
-        where: {
-          product: {
-            isActive: true,
-          },
-        },
+        where: lowStockWhere,
+        take: 5,
+        orderBy: [{ quantity: "asc" }, { productId: "asc" }],
         select: {
           quantity: true,
           minStock: true,
@@ -84,19 +101,6 @@ export const getAdminDashboard = async (_req: Request, res: Response) => {
       }),
     ]);
 
-    const lowStockProducts = inventoryRecords
-      .filter((item) => Number(item.quantity) <= Number(item.minStock))
-      .sort((a, b) => Number(a.quantity) - Number(b.quantity))
-      .slice(0, 5)
-      .map((item) => ({
-        productId: item.product.id,
-        name: item.product.name,
-        sku: item.product.sku,
-        unit: item.product.unit,
-        quantity: Number(item.quantity),
-        minStock: Number(item.minStock),
-      }));
-
     const revenue = Number(revenueResult._sum.amount ?? 0);
 
     return res.status(200).json({
@@ -107,6 +111,7 @@ export const getAdminDashboard = async (_req: Request, res: Response) => {
           totalCustomers,
           totalProducts,
           revenue,
+          lowStockCount,
         },
         recentOrders: recentOrders.map((order) => ({
           id: order.id,
@@ -119,15 +124,17 @@ export const getAdminDashboard = async (_req: Request, res: Response) => {
           paymentStatus: order.payments[0]?.status ?? null,
           createdAt: order.createdAt,
         })),
-        lowStockProducts,
+        lowStockProducts: lowStockProducts.map((item) => ({
+          productId: item.product.id,
+          name: item.product.name,
+          sku: item.product.sku,
+          unit: item.product.unit,
+          quantity: Number(item.quantity),
+          minStock: Number(item.minStock),
+        })),
       },
     });
   } catch (error) {
-    console.error("Admin dashboard error:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to load admin dashboard",
-    });
+    return next(error);
   }
 };
