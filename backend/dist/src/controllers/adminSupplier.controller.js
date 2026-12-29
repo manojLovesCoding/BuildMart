@@ -1,6 +1,76 @@
 import prisma from "../config/prisma.js";
-function getQueryString(value) {
-    return typeof value === "string" ? value.trim() : "";
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 10;
+const MAX_PAGE = 100000;
+const MAX_LIMIT = 100;
+const MAX_SEARCH_LENGTH = 100;
+class SupplierError extends Error {
+    statusCode;
+    constructor(message, statusCode = 400) {
+        super(message);
+        this.name = "SupplierError";
+        this.statusCode = statusCode;
+    }
+}
+function isRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function getBody(value) {
+    if (!isRecord(value)) {
+        throw new SupplierError("A valid request body is required.");
+    }
+    return value;
+}
+function getQueryString(value, fieldName, maxLength = MAX_SEARCH_LENGTH) {
+    if (value === undefined)
+        return "";
+    if (typeof value !== "string") {
+        throw new SupplierError(`${fieldName} must be a single string value.`);
+    }
+    const trimmed = value.trim();
+    if (trimmed.length > maxLength) {
+        throw new SupplierError(`${fieldName} cannot exceed ${maxLength} characters.`);
+    }
+    return trimmed;
+}
+function getParam(value, fieldName) {
+    if (typeof value !== "string" || !value.trim()) {
+        throw new SupplierError(`Invalid ${fieldName}.`, 400);
+    }
+    return value.trim();
+}
+function getPagination(query) {
+    const parseInteger = (value, fieldName, defaultValue, maximum) => {
+        if (value === undefined)
+            return defaultValue;
+        if (typeof value !== "string" || !/^\d+$/.test(value.trim())) {
+            throw new SupplierError(`${fieldName} must be a positive integer.`);
+        }
+        const parsed = Number(value);
+        if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maximum) {
+            throw new SupplierError(`${fieldName} must be between 1 and ${maximum}.`);
+        }
+        return parsed;
+    };
+    const page = parseInteger(query.page, "Page", DEFAULT_PAGE, MAX_PAGE);
+    const limit = parseInteger(query.limit, "Limit", DEFAULT_LIMIT, MAX_LIMIT);
+    const skip = (page - 1) * limit;
+    if (!Number.isSafeInteger(skip)) {
+        throw new SupplierError("Invalid pagination range.");
+    }
+    return { page, limit, skip };
+}
+function getPageDetails(requestedPage, limit, total) {
+    const totalPages = Math.ceil(total / limit);
+    const page = Math.min(requestedPage, Math.max(totalPages, 1));
+    return {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1,
+    };
 }
 function parseOptionalText(value, fieldName, maxLength) {
     if (value === undefined)
@@ -8,11 +78,11 @@ function parseOptionalText(value, fieldName, maxLength) {
     if (value === null)
         return null;
     if (typeof value !== "string") {
-        throw new Error(`${fieldName} must be a string.`);
+        throw new SupplierError(`${fieldName} must be a string.`);
     }
     const trimmed = value.trim();
     if (trimmed.length > maxLength) {
-        throw new Error(`${fieldName} cannot exceed ${maxLength} characters.`);
+        throw new SupplierError(`${fieldName} cannot exceed ${maxLength} characters.`);
     }
     return trimmed || null;
 }
@@ -27,15 +97,20 @@ function validateEmail(email) {
         return;
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
-        throw new Error("Please provide a valid email address.");
+        throw new SupplierError("Please provide a valid email address.");
     }
 }
 function validatePhone(phone) {
     if (!phone) {
-        throw new Error("Supplier phone number is required.");
+        throw new SupplierError("Supplier phone number is required.");
     }
     if (phone.length < 7 || phone.length > 20) {
-        throw new Error("Phone number must contain between 7 and 20 characters.");
+        throw new SupplierError("Phone number must contain between 7 and 20 characters.");
+    }
+}
+function validateGstNumber(gstNumber) {
+    if (gstNumber && !/^[0-9A-Z]{15}$/.test(gstNumber)) {
+        throw new SupplierError("GST number must contain exactly 15 alphanumeric characters.");
     }
 }
 async function validateUniqueSupplierFields(email, gstNumber, excludeId) {
@@ -58,64 +133,53 @@ async function validateUniqueSupplierFields(email, gstNumber, excludeId) {
     }
     if (conditions.length === 0)
         return;
-    const existingSupplier = await prisma.supplier.findFirst({
+    const existingSuppliers = await prisma.supplier.findMany({
         where: {
             ...(excludeId ? { id: { not: excludeId } } : {}),
             OR: conditions,
         },
         select: {
-            id: true,
             email: true,
             gstNumber: true,
         },
     });
-    if (!existingSupplier)
-        return;
-    if (email && existingSupplier.email?.toLowerCase() === email.toLowerCase()) {
-        throw new Error("A supplier with this email address already exists.");
+    if (email &&
+        existingSuppliers.some((supplier) => supplier.email?.toLowerCase() === email.toLowerCase())) {
+        throw new SupplierError("A supplier with this email address already exists.", 409);
     }
     if (gstNumber &&
-        existingSupplier.gstNumber?.toUpperCase() === gstNumber.toUpperCase()) {
-        throw new Error("A supplier with this GST number already exists.");
+        existingSuppliers.some((supplier) => supplier.gstNumber?.toUpperCase() === gstNumber.toUpperCase())) {
+        throw new SupplierError("A supplier with this GST number already exists.", 409);
     }
+}
+function handleSupplierError(error, res, next) {
+    if (error instanceof SupplierError) {
+        res.status(error.statusCode).json({
+            success: false,
+            message: error.message,
+        });
+        return;
+    }
+    next(error);
 }
 /**
  * GET /api/admin/suppliers
  * List suppliers with search, filters, sorting and pagination.
  */
-export const getAdminSuppliers = async (req, res) => {
+export const getAdminSuppliers = async (req, res, next) => {
     try {
-        const search = getQueryString(req.query.search);
-        const statusValue = getQueryString(req.query.status).toUpperCase();
-        const sortValue = getQueryString(req.query.sort).toUpperCase();
+        const search = getQueryString(req.query.search, "Search");
+        const statusValue = getQueryString(req.query.status, "Status", 20).toUpperCase();
+        const sortValue = getQueryString(req.query.sort, "Sort", 30).toUpperCase();
         const status = statusValue === "" ? "ALL" : statusValue;
         const sort = sortValue === "" ? "NEWEST" : sortValue;
         if (!["ALL", "ACTIVE", "INACTIVE"].includes(status)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid supplier status filter.",
-            });
+            throw new SupplierError("Invalid supplier status filter.");
         }
         if (!["NAME_ASC", "NAME_DESC", "NEWEST", "OLDEST", "PURCHASE_COUNT"].includes(sort)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid supplier sort option.",
-            });
+            throw new SupplierError("Invalid supplier sort option.");
         }
-        const pageValue = Number(req.query.page ?? 1);
-        const limitValue = Number(req.query.limit ?? 10);
-        if (!Number.isInteger(pageValue) ||
-            pageValue < 1 ||
-            !Number.isInteger(limitValue) ||
-            limitValue < 1) {
-            return res.status(400).json({
-                success: false,
-                message: "Page and limit must be positive integers.",
-            });
-        }
-        const page = pageValue;
-        const limit = Math.min(limitValue, 100);
-        const skip = (page - 1) * limit;
+        const { page: requestedPage, limit } = getPagination(req.query);
         const where = {
             ...(search
                 ? {
@@ -154,62 +218,61 @@ export const getAdminSuppliers = async (req, res) => {
                     : {}),
         };
         const orderBy = sort === "NAME_ASC"
-            ? [{ name: "asc" }, { createdAt: "desc" }]
+            ? [
+                { name: "asc" },
+                { createdAt: "desc" },
+                { id: "asc" },
+            ]
             : sort === "NAME_DESC"
-                ? [{ name: "desc" }, { createdAt: "desc" }]
+                ? [
+                    { name: "desc" },
+                    { createdAt: "desc" },
+                    { id: "asc" },
+                ]
                 : sort === "OLDEST"
-                    ? [{ createdAt: "asc" }]
+                    ? [{ createdAt: "asc" }, { id: "asc" }]
                     : sort === "PURCHASE_COUNT"
                         ? [
                             { purchases: { _count: "desc" } },
                             { name: "asc" },
+                            { id: "asc" },
                         ]
-                        : [{ createdAt: "desc" }];
-        const [suppliers, total] = await Promise.all([
-            prisma.supplier.findMany({
-                where,
-                include: {
-                    _count: {
-                        select: {
-                            purchases: true,
-                        },
+                        : [{ createdAt: "desc" }, { id: "desc" }];
+        const total = await prisma.supplier.count({ where });
+        const pagination = getPageDetails(requestedPage, limit, total);
+        const suppliers = await prisma.supplier.findMany({
+            where,
+            include: {
+                _count: {
+                    select: {
+                        purchases: true,
                     },
                 },
-                orderBy,
-                skip,
-                take: limit,
-            }),
-            prisma.supplier.count({ where }),
-        ]);
+            },
+            orderBy,
+            skip: (pagination.page - 1) * limit,
+            take: limit,
+        });
         return res.status(200).json({
             success: true,
             suppliers: suppliers.map((supplier) => ({
                 ...supplier,
                 totalPurchases: supplier._count.purchases,
             })),
-            pagination: {
-                page,
-                limit,
-                total,
-                totalPages: Math.ceil(total / limit),
-            },
+            pagination,
         });
     }
     catch (error) {
-        console.error("Get admin suppliers error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to fetch suppliers.",
-        });
+        handleSupplierError(error, res, next);
     }
 };
 /**
  * GET /api/admin/suppliers/:id
  * Get supplier details and recent purchase history.
  */
-export const getAdminSupplierById = async (req, res) => {
+export const getAdminSupplierById = async (req, res, next) => {
     try {
-        const id = String(req.params.id ?? "");
+        const id = getParam(req.params.id, "supplier ID");
         const supplier = await prisma.supplier.findUnique({
             where: { id },
             include: {
@@ -219,9 +282,7 @@ export const getAdminSupplierById = async (req, res) => {
                     },
                 },
                 purchases: {
-                    orderBy: {
-                        createdAt: "desc",
-                    },
+                    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                     take: 5,
                     select: {
                         id: true,
@@ -249,33 +310,23 @@ export const getAdminSupplierById = async (req, res) => {
         });
     }
     catch (error) {
-        console.error("Get admin supplier error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to fetch supplier details.",
-        });
+        handleSupplierError(error, res, next);
     }
 };
 /**
  * POST /api/admin/suppliers
  * Create a supplier.
  */
-export const createAdminSupplier = async (req, res) => {
+export const createAdminSupplier = async (req, res, next) => {
     try {
-        const body = req.body;
+        const body = getBody(req.body);
         const name = typeof body.name === "string" ? body.name.trim() : "";
         const phone = typeof body.phone === "string" ? body.phone.trim() : "";
         if (!name) {
-            return res.status(400).json({
-                success: false,
-                message: "Supplier name is required.",
-            });
+            throw new SupplierError("Supplier name is required.");
         }
         if (name.length > 150) {
-            return res.status(400).json({
-                success: false,
-                message: "Supplier name cannot exceed 150 characters.",
-            });
+            throw new SupplierError("Supplier name cannot exceed 150 characters.");
         }
         validatePhone(phone);
         const emailValue = parseOptionalText(body.email, "Email", 254);
@@ -284,17 +335,9 @@ export const createAdminSupplier = async (req, res) => {
         const address = parseOptionalText(body.address, "Address", 1000);
         const gstValue = parseOptionalText(body.gstNumber, "GST number", 15);
         const gstNumber = gstValue ? normalizeGstNumber(gstValue) : null;
-        if (gstNumber && !/^[0-9A-Z]{15}$/.test(gstNumber)) {
-            return res.status(400).json({
-                success: false,
-                message: "GST number must contain exactly 15 alphanumeric characters.",
-            });
-        }
+        validateGstNumber(gstNumber);
         if (body.isActive !== undefined && typeof body.isActive !== "boolean") {
-            return res.status(400).json({
-                success: false,
-                message: "isActive must be a boolean.",
-            });
+            throw new SupplierError("isActive must be a boolean.");
         }
         await validateUniqueSupplierFields(email, gstNumber);
         const supplier = await prisma.supplier.create({
@@ -302,7 +345,7 @@ export const createAdminSupplier = async (req, res) => {
                 name,
                 phone,
                 email,
-                address,
+                address: address ?? null,
                 gstNumber,
                 isActive: typeof body.isActive === "boolean" ? body.isActive : true,
             },
@@ -314,27 +357,17 @@ export const createAdminSupplier = async (req, res) => {
         });
     }
     catch (error) {
-        if (error instanceof Error) {
-            return res.status(400).json({
-                success: false,
-                message: error.message,
-            });
-        }
-        console.error("Create admin supplier error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to create supplier.",
-        });
+        handleSupplierError(error, res, next);
     }
 };
 /**
  * PATCH /api/admin/suppliers/:id
  * Update supplier details.
  */
-export const updateAdminSupplier = async (req, res) => {
+export const updateAdminSupplier = async (req, res, next) => {
     try {
-        const id = String(req.params.id ?? "");
-        const body = req.body;
+        const id = getParam(req.params.id, "supplier ID");
+        const body = getBody(req.body);
         const existingSupplier = await prisma.supplier.findUnique({
             where: { id },
         });
@@ -347,26 +380,17 @@ export const updateAdminSupplier = async (req, res) => {
         const data = {};
         if (body.name !== undefined) {
             if (typeof body.name !== "string" || !body.name.trim()) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Supplier name must be a non-empty string.",
-                });
+                throw new SupplierError("Supplier name must be a non-empty string.");
             }
             const name = body.name.trim();
             if (name.length > 150) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Supplier name cannot exceed 150 characters.",
-                });
+                throw new SupplierError("Supplier name cannot exceed 150 characters.");
             }
             data.name = name;
         }
         if (body.phone !== undefined) {
             if (typeof body.phone !== "string") {
-                return res.status(400).json({
-                    success: false,
-                    message: "Phone number must be a string.",
-                });
+                throw new SupplierError("Phone number must be a string.");
             }
             data.phone = body.phone.trim();
             validatePhone(data.phone);
@@ -382,18 +406,10 @@ export const updateAdminSupplier = async (req, res) => {
         if (body.gstNumber !== undefined) {
             const gstValue = parseOptionalText(body.gstNumber, "GST number", 15);
             data.gstNumber = gstValue ? normalizeGstNumber(gstValue) : null;
-            if (data.gstNumber && !/^[0-9A-Z]{15}$/.test(data.gstNumber)) {
-                return res.status(400).json({
-                    success: false,
-                    message: "GST number must contain exactly 15 alphanumeric characters.",
-                });
-            }
+            validateGstNumber(data.gstNumber);
         }
         if (Object.keys(data).length === 0) {
-            return res.status(400).json({
-                success: false,
-                message: "No valid supplier fields were provided for update.",
-            });
+            throw new SupplierError("No valid supplier fields were provided for update.");
         }
         await validateUniqueSupplierFields(data.email !== undefined ? data.email : existingSupplier.email, data.gstNumber !== undefined
             ? data.gstNumber
@@ -409,17 +425,7 @@ export const updateAdminSupplier = async (req, res) => {
         });
     }
     catch (error) {
-        if (error instanceof Error) {
-            return res.status(400).json({
-                success: false,
-                message: error.message,
-            });
-        }
-        console.error("Update admin supplier error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to update supplier.",
-        });
+        handleSupplierError(error, res, next);
     }
 };
 /**
@@ -428,21 +434,18 @@ export const updateAdminSupplier = async (req, res) => {
  *
  * Suppliers with historical purchases are retained.
  */
-export const updateAdminSupplierStatus = async (req, res) => {
+export const updateAdminSupplierStatus = async (req, res, next) => {
     try {
-        const id = String(req.params.id ?? "");
-        const { isActive } = req.body;
+        const id = getParam(req.params.id, "supplier ID");
+        const body = getBody(req.body);
+        const isActive = body.isActive;
         if (typeof isActive !== "boolean") {
-            return res.status(400).json({
-                success: false,
-                message: "isActive must be a boolean.",
-            });
+            throw new SupplierError("isActive must be a boolean.");
         }
         const existingSupplier = await prisma.supplier.findUnique({
             where: { id },
             select: {
                 id: true,
-                isActive: true,
             },
         });
         if (!existingSupplier) {
@@ -464,10 +467,6 @@ export const updateAdminSupplierStatus = async (req, res) => {
         });
     }
     catch (error) {
-        console.error("Update admin supplier status error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to update supplier status.",
-        });
+        handleSupplierError(error, res, next);
     }
 };
