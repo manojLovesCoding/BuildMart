@@ -1,4 +1,4 @@
-import type { Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 import {
   Prisma,
   PurchaseStatus,
@@ -34,24 +34,86 @@ type PurchaseItemInput = {
   totalPrice: Prisma.Decimal;
 };
 
-const getParam = (value: string | string[] | undefined): string =>
-  Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 10;
+const MAX_PAGE = 100000;
+const MAX_LIMIT = 100;
+const MAX_SEARCH_LENGTH = 100;
 
-const getQueryString = (value: unknown): string =>
-  typeof value === "string" ? value.trim() : "";
+const getParam = (value: unknown, fieldName: string): string => {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new AdminPurchaseError(`${fieldName} is required.`);
+  }
 
-const getPositiveInteger = (
+  return value.trim();
+};
+
+const getQueryString = (
   value: unknown,
-  fallback: number,
-  maximum: number,
-): number => {
-  const parsed = Number(value);
-
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  fieldName: string,
+  fallback = "",
+): string => {
+  if (value === undefined) {
     return fallback;
   }
 
-  return Math.min(parsed, maximum);
+  if (typeof value !== "string") {
+    throw new AdminPurchaseError(`Invalid ${fieldName} parameter.`);
+  }
+
+  return value.trim();
+};
+
+const getPagination = (req: Request) => {
+  const rawPage = getQueryString(req.query.page, "page");
+  const rawLimit = getQueryString(req.query.limit, "limit");
+
+  const page = rawPage === "" ? DEFAULT_PAGE : Number(rawPage);
+
+  const limit = rawLimit === "" ? DEFAULT_LIMIT : Number(rawLimit);
+
+  if (
+    !/^\d+$/.test(rawPage || String(DEFAULT_PAGE)) ||
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    page > MAX_PAGE
+  ) {
+    throw new AdminPurchaseError(
+      `Page must be an integer between 1 and ${MAX_PAGE}.`,
+    );
+  }
+
+  if (
+    !/^\d+$/.test(rawLimit || String(DEFAULT_LIMIT)) ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > MAX_LIMIT
+  ) {
+    throw new AdminPurchaseError(
+      `Limit must be an integer between 1 and ${MAX_LIMIT}.`,
+    );
+  }
+
+  return { page, limit };
+};
+
+const getPageDetails = (
+  total: number,
+  requestedPage: number,
+  limit: number,
+) => {
+  const totalPages = Math.ceil(total / limit);
+  const page = Math.min(requestedPage, Math.max(totalPages, 1));
+
+  return {
+    page,
+    limit,
+    total,
+    totalPages,
+    hasNextPage: page < totalPages,
+    hasPreviousPage: page > 1,
+    skip: (page - 1) * limit,
+  };
 };
 
 const getDecimal = (
@@ -115,6 +177,7 @@ const getOptionalNotes = (value: unknown): string | null | undefined => {
 
 const generatePurchaseNumber = (): string => {
   const date = new Date();
+
   const datePart = [
     date.getFullYear(),
     String(date.getMonth() + 1).padStart(2, "0"),
@@ -244,6 +307,7 @@ const parsePurchaseItems = async (
 const handleError = (
   res: Response,
   error: unknown,
+  next: NextFunction,
   fallbackMessage: string,
 ): void => {
   if (error instanceof AdminPurchaseError) {
@@ -266,11 +330,7 @@ const handleError = (
   }
 
   console.error(fallbackMessage, error);
-
-  res.status(500).json({
-    success: false,
-    message: fallbackMessage,
-  });
+  next(error);
 };
 
 const purchaseInclude = {
@@ -309,23 +369,32 @@ const purchaseInclude = {
 
 /**
  * GET /api/admin/purchases
- *
- * Query:
- * search
- * status = ALL | DRAFT | ORDERED | RECEIVED | CANCELLED
- * sort = NEWEST | OLDEST | AMOUNT_ASC | AMOUNT_DESC |
- *        PURCHASE_NUMBER_ASC | PURCHASE_NUMBER_DESC
- * page
- * limit
  */
 export const getAdminPurchases = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
-    const search = getQueryString(req.query.search);
-    const statusValue = getQueryString(req.query.status).toUpperCase();
-    const sortValue = getQueryString(req.query.sort).toUpperCase();
+    const search = getQueryString(req.query.search, "search");
+
+    if (search.length > MAX_SEARCH_LENGTH) {
+      throw new AdminPurchaseError(
+        `Search cannot exceed ${MAX_SEARCH_LENGTH} characters.`,
+      );
+    }
+
+    const statusValue = getQueryString(
+      req.query.status,
+      "status",
+      "ALL",
+    ).toUpperCase();
+
+    const sortValue = getQueryString(
+      req.query.sort,
+      "sort",
+      "NEWEST",
+    ).toUpperCase();
 
     const validStatuses = [
       "ALL",
@@ -344,23 +413,18 @@ export const getAdminPurchases = async (
       "PURCHASE_NUMBER_DESC",
     ];
 
-    const status: PurchaseStatusFilter =
-      statusValue === "" ? "ALL" : (statusValue as PurchaseStatusFilter);
-
-    const sort: PurchaseSort =
-      sortValue === "" ? "NEWEST" : (sortValue as PurchaseSort);
-
-    if (!validStatuses.includes(status)) {
+    if (!validStatuses.includes(statusValue)) {
       throw new AdminPurchaseError("Invalid purchase status filter.");
     }
 
-    if (!validSorts.includes(sort)) {
+    if (!validSorts.includes(sortValue as PurchaseSort)) {
       throw new AdminPurchaseError("Invalid purchase sort option.");
     }
 
-    const page = getPositiveInteger(req.query.page, 1, 1000000);
-    const limit = getPositiveInteger(req.query.limit, 10, 100);
-    const skip = (page - 1) * limit;
+    const status = statusValue as PurchaseStatusFilter;
+    const sort = sortValue as PurchaseSort;
+
+    const { page: requestedPage, limit } = getPagination(req);
 
     const where: Prisma.PurchaseWhereInput = {
       ...(status !== "ALL" ? { status } : {}),
@@ -388,40 +452,41 @@ export const getAdminPurchases = async (
 
     const orderBy: Prisma.PurchaseOrderByWithRelationInput[] =
       sort === "OLDEST"
-        ? [{ createdAt: "asc" }]
+        ? [{ createdAt: "asc" }, { id: "asc" }]
         : sort === "AMOUNT_ASC"
-          ? [{ totalAmount: "asc" }, { createdAt: "desc" }]
+          ? [{ totalAmount: "asc" }, { createdAt: "desc" }, { id: "desc" }]
           : sort === "AMOUNT_DESC"
-            ? [{ totalAmount: "desc" }, { createdAt: "desc" }]
+            ? [{ totalAmount: "desc" }, { createdAt: "desc" }, { id: "desc" }]
             : sort === "PURCHASE_NUMBER_ASC"
-              ? [{ purchaseNumber: "asc" }]
+              ? [{ purchaseNumber: "asc" }, { id: "asc" }]
               : sort === "PURCHASE_NUMBER_DESC"
-                ? [{ purchaseNumber: "desc" }]
-                : [{ createdAt: "desc" }];
+                ? [{ purchaseNumber: "desc" }, { id: "desc" }]
+                : [{ createdAt: "desc" }, { id: "desc" }];
 
-    const [purchases, total] = await Promise.all([
-      prisma.purchase.findMany({
-        where,
-        include: {
-          supplier: {
-            select: {
-              id: true,
-              name: true,
-              phone: true,
-            },
-          },
-          _count: {
-            select: {
-              items: true,
-            },
+    const total = await prisma.purchase.count({ where });
+
+    const pagination = getPageDetails(total, requestedPage, limit);
+
+    const purchases = await prisma.purchase.findMany({
+      where,
+      include: {
+        supplier: {
+          select: {
+            id: true,
+            name: true,
+            phone: true,
           },
         },
-        orderBy,
-        skip,
-        take: limit,
-      }),
-      prisma.purchase.count({ where }),
-    ]);
+        _count: {
+          select: {
+            items: true,
+          },
+        },
+      },
+      orderBy,
+      skip: pagination.skip,
+      take: limit,
+    });
 
     res.status(200).json({
       success: true,
@@ -430,32 +495,29 @@ export const getAdminPurchases = async (
         totalItems: purchase._count.items,
       })),
       pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit),
+        page: pagination.page,
+        limit: pagination.limit,
+        total: pagination.total,
+        totalPages: pagination.totalPages,
+        hasNextPage: pagination.hasNextPage,
+        hasPreviousPage: pagination.hasPreviousPage,
       },
     });
   } catch (error) {
-    handleError(res, error, "Unable to fetch purchases.");
+    handleError(res, error, next, "Unable to fetch purchases.");
   }
 };
 
 /**
  * GET /api/admin/purchases/:id
- *
- * Get complete purchase details.
  */
 export const getAdminPurchaseById = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
-    const id = getParam(req.params.id);
-
-    if (!id) {
-      throw new AdminPurchaseError("Purchase ID is required.");
-    }
+    const id = getParam(req.params.id, "Purchase ID");
 
     const purchase = await prisma.purchase.findUnique({
       where: { id },
@@ -471,36 +533,24 @@ export const getAdminPurchaseById = async (
       purchase,
     });
   } catch (error) {
-    handleError(res, error, "Unable to fetch purchase details.");
+    handleError(res, error, next, "Unable to fetch purchase details.");
   }
 };
 
 /**
  * POST /api/admin/purchases
  *
- * Body:
- * {
- *   "supplierId": "...",
- *   "notes": "...",
- *   "items": [
- *     {
- *       "productId": "...",
- *       "quantity": 10,
- *       "unitPrice": 100
- *     }
- *   ]
- * }
- *
  * Creates a DRAFT purchase.
  */
 export const createAdminPurchase = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
     const body = req.body as Record<string, unknown>;
 
-    if (typeof body.supplierId !== "string" || !body.supplierId.trim()) {
+    if (typeof body?.supplierId !== "string" || !body.supplierId.trim()) {
       throw new AdminPurchaseError("Supplier is required.");
     }
 
@@ -565,7 +615,7 @@ export const createAdminPurchase = async (
       purchase,
     });
   } catch (error) {
-    handleError(res, error, "Unable to create purchase.");
+    handleError(res, error, next, "Unable to create purchase.");
   }
 };
 
@@ -578,18 +628,15 @@ export const createAdminPurchase = async (
 export const updateAdminPurchase = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
-    const id = getParam(req.params.id);
+    const id = getParam(req.params.id, "Purchase ID");
     const body = req.body as Record<string, unknown>;
 
-    if (!id) {
-      throw new AdminPurchaseError("Purchase ID is required.");
-    }
-
-    const hasSupplierId = body.supplierId !== undefined;
-    const hasItems = body.items !== undefined;
-    const hasNotes = body.notes !== undefined;
+    const hasSupplierId = body?.supplierId !== undefined;
+    const hasItems = body?.items !== undefined;
+    const hasNotes = body?.notes !== undefined;
 
     if (!hasSupplierId && !hasItems && !hasNotes) {
       throw new AdminPurchaseError("Provide at least one field to update.");
@@ -707,7 +754,7 @@ export const updateAdminPurchase = async (
       purchase,
     });
   } catch (error) {
-    handleError(res, error, "Unable to update purchase.");
+    handleError(res, error, next, "Unable to update purchase.");
   }
 };
 
@@ -718,20 +765,15 @@ export const updateAdminPurchase = async (
  * DRAFT -> ORDERED
  * DRAFT -> CANCELLED
  * ORDERED -> CANCELLED
- *
- * Receiving will be implemented in the next stage.
  */
 export const updateAdminPurchaseStatus = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
-    const id = getParam(req.params.id);
-    const { status } = req.body as { status?: unknown };
-
-    if (!id) {
-      throw new AdminPurchaseError("Purchase ID is required.");
-    }
+    const id = getParam(req.params.id, "Purchase ID");
+    const status = req.body?.status;
 
     if (
       status !== PurchaseStatus.ORDERED &&
@@ -811,14 +853,12 @@ export const updateAdminPurchaseStatus = async (
       purchase,
     });
   } catch (error) {
-    handleError(res, error, "Unable to update purchase status.");
+    handleError(res, error, next, "Unable to update purchase status.");
   }
 };
 
 /**
  * PATCH /api/admin/purchases/:id/receive
- *
- * Receives an ORDERED purchase.
  *
  * Inventory updates, stock movements, and purchase status changes
  * are performed atomically in one database transaction.
@@ -826,21 +866,16 @@ export const updateAdminPurchaseStatus = async (
 export const receiveAdminPurchase = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
-    const id = getParam(req.params.id);
-
-    if (!id) {
-      throw new AdminPurchaseError("Purchase ID is required.");
-    }
+    const id = getParam(req.params.id, "Purchase ID");
 
     const purchase = await prisma.$transaction(
       async (tx) => {
         // Lock the purchase so concurrent receiving requests cannot
         // process the same purchase simultaneously.
-        const lockedPurchases = await tx.$queryRaw<
-          Array<{ id: string }>
-        >`
+        const lockedPurchases = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT "id"
           FROM "Purchase"
           WHERE "id" = ${id}
@@ -889,19 +924,16 @@ export const receiveAdminPurchase = async (
         if (existingPurchase.items.length === 0) {
           throw new AdminPurchaseError(
             "This purchase has no items to receive.",
-            400,
           );
         }
 
-        // Lock inventory records in a consistent order to reduce
-        // the possibility of deadlocks when different purchases
-        // contain overlapping products.
-        const sortedItems = [...existingPurchase.items].sort(
-          (a, b) => a.productId.localeCompare(b.productId),
+        // Process products in a consistent order to reduce deadlocks
+        // when different purchases contain overlapping products.
+        const sortedItems = [...existingPurchase.items].sort((a, b) =>
+          a.productId.localeCompare(b.productId),
         );
 
         for (const item of sortedItems) {
-          // Create an inventory record if one does not exist.
           await tx.inventory.upsert({
             where: {
               productId: item.productId,
@@ -914,10 +946,7 @@ export const receiveAdminPurchase = async (
             update: {},
           });
 
-          // Explicitly lock the inventory row before increasing stock.
-          const lockedInventory = await tx.$queryRaw<
-            Array<{ id: string }>
-          >`
+          const lockedInventory = await tx.$queryRaw<Array<{ id: string }>>`
             SELECT "id"
             FROM "Inventory"
             WHERE "productId" = ${item.productId}
@@ -931,7 +960,6 @@ export const receiveAdminPurchase = async (
             );
           }
 
-          // Increase available stock.
           await tx.inventory.update({
             where: {
               id: lockedInventory[0].id,
@@ -943,7 +971,6 @@ export const receiveAdminPurchase = async (
             },
           });
 
-          // Record the received quantity in stock history.
           await tx.stockMovement.create({
             data: {
               productId: item.productId,
@@ -955,8 +982,6 @@ export const receiveAdminPurchase = async (
           });
         }
 
-        // Mark the purchase received only after all stock operations
-        // have succeeded. Any error rolls back the entire transaction.
         await tx.purchase.update({
           where: {
             id,
@@ -986,6 +1011,6 @@ export const receiveAdminPurchase = async (
       purchase,
     });
   } catch (error) {
-    handleError(res, error, "Unable to receive purchase.");
+    handleError(res, error, next, "Unable to receive purchase.");
   }
 };
