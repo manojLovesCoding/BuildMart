@@ -43,11 +43,7 @@ const parsePositiveInteger = (
 
   const parsed = Number(value);
 
-  if (
-    !Number.isSafeInteger(parsed) ||
-    parsed < 1 ||
-    parsed > maximum
-  ) {
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maximum) {
     return null;
   }
 
@@ -64,7 +60,6 @@ type ProductImageInput = {
 function getString(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim() : undefined;
 }
-
 
 function parseNonNegativeNumber(
   value: unknown,
@@ -273,7 +268,7 @@ async function verifyCloudinaryImages(
   );
 }
 
-async function deleteCloudinaryImages(publicIds: string[]) {
+async function deleteCloudinaryImages(publicIds: string[]): Promise<void> {
   const uniquePublicIds = [...new Set(publicIds)];
 
   const results = await Promise.allSettled(
@@ -303,7 +298,11 @@ async function deleteCloudinaryImages(publicIds: string[]) {
   });
 }
 
-function getErrorResponse(res: Response, error: unknown) {
+function handleAdminProductError(
+  res: Response,
+  error: unknown,
+  next: NextFunction,
+) {
   if (error instanceof AdminProductError) {
     return res.status(error.statusCode).json({
       success: false,
@@ -321,12 +320,7 @@ function getErrorResponse(res: Response, error: unknown) {
     });
   }
 
-  console.error("Admin product error:", error);
-
-  return res.status(500).json({
-    success: false,
-    message: "An unexpected error occurred while processing the product.",
-  });
+  return next(error);
 }
 
 const productListInclude = {
@@ -352,6 +346,7 @@ const productListInclude = {
 export const getAdminProductCategories = async (
   _req: Request,
   res: Response,
+  next: NextFunction,
 ) => {
   try {
     const categories = await prisma.category.findMany({
@@ -371,7 +366,7 @@ export const getAdminProductCategories = async (
       categories,
     });
   } catch (error) {
-    return getErrorResponse(res, error);
+    return handleAdminProductError(res, error, next);
   }
 };
 
@@ -381,11 +376,7 @@ export const getAdminProducts = async (
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const page = parsePositiveInteger(
-      req.query.page,
-      DEFAULT_PAGE,
-      MAX_PAGE,
-    );
+    const page = parsePositiveInteger(req.query.page, DEFAULT_PAGE, MAX_PAGE);
 
     const limit = parsePositiveInteger(
       req.query.limit,
@@ -398,22 +389,16 @@ export const getAdminProducts = async (
     }
 
     if (limit === null) {
-      throw new AdminProductError(
-        `Limit must be between 1 and ${MAX_LIMIT}.`,
-      );
+      throw new AdminProductError(`Limit must be between 1 and ${MAX_LIMIT}.`);
     }
 
     const searchValue = req.query.search;
 
-    if (
-      searchValue !== undefined &&
-      typeof searchValue !== "string"
-    ) {
+    if (searchValue !== undefined && typeof searchValue !== "string") {
       throw new AdminProductError("Invalid search parameter.");
     }
 
-    const search =
-      typeof searchValue === "string" ? searchValue.trim() : "";
+    const search = typeof searchValue === "string" ? searchValue.trim() : "";
 
     if (search.length > MAX_SEARCH_LENGTH) {
       throw new AdminProductError(
@@ -423,17 +408,12 @@ export const getAdminProducts = async (
 
     const categoryValue = req.query.categoryId;
 
-    if (
-      categoryValue !== undefined &&
-      typeof categoryValue !== "string"
-    ) {
+    if (categoryValue !== undefined && typeof categoryValue !== "string") {
       throw new AdminProductError("Invalid category ID.");
     }
 
     const categoryId =
-      typeof categoryValue === "string"
-        ? categoryValue.trim()
-        : "";
+      typeof categoryValue === "string" ? categoryValue.trim() : "";
 
     if (categoryId.length > MAX_CATEGORY_ID_LENGTH) {
       throw new AdminProductError("Invalid category ID.");
@@ -449,9 +429,7 @@ export const getAdminProducts = async (
     }
 
     const pricingType =
-      typeof pricingTypeValue === "string"
-        ? pricingTypeValue.trim()
-        : "";
+      typeof pricingTypeValue === "string" ? pricingTypeValue.trim() : "";
 
     if (
       pricingType &&
@@ -462,10 +440,7 @@ export const getAdminProducts = async (
 
     const statusValue = req.query.status;
 
-    if (
-      statusValue !== undefined &&
-      typeof statusValue !== "string"
-    ) {
+    if (statusValue !== undefined && typeof statusValue !== "string") {
       throw new AdminProductError("Invalid product status.");
     }
 
@@ -475,24 +450,16 @@ export const getAdminProducts = async (
         : "ALL";
 
     if (!["ALL", "ACTIVE", "INACTIVE"].includes(status)) {
-      throw new AdminProductError(
-        "Status must be ALL, ACTIVE or INACTIVE.",
-      );
+      throw new AdminProductError("Status must be ALL, ACTIVE or INACTIVE.");
     }
 
     const sortValue = req.query.sort;
 
-    if (
-      sortValue !== undefined &&
-      typeof sortValue !== "string"
-    ) {
+    if (sortValue !== undefined && typeof sortValue !== "string") {
       throw new AdminProductError("Invalid product sorting option.");
     }
 
-    const sort =
-      typeof sortValue === "string"
-        ? sortValue.trim()
-        : "newest";
+    const sort = typeof sortValue === "string" ? sortValue.trim() : "newest";
 
     const allowedSortOptions = [
       "newest",
@@ -557,10 +524,7 @@ export const getAdminProducts = async (
 
     const totalProducts = await prisma.product.count({ where });
 
-    const totalPages = Math.max(
-      1,
-      Math.ceil(totalProducts / limit),
-    );
+    const totalPages = Math.max(1, Math.ceil(totalProducts / limit));
 
     const currentPage = Math.min(page, totalPages);
     const skip = (currentPage - 1) * limit;
@@ -599,7 +563,11 @@ export const getAdminProducts = async (
   }
 };
 
-export const getAdminProductById = async (req: Request, res: Response) => {
+export const getAdminProductById = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     const id = getString(req.params.id);
 
@@ -623,7 +591,7 @@ export const getAdminProductById = async (req: Request, res: Response) => {
         },
         inventory: true,
         stockMovements: {
-          orderBy: { createdAt: "desc" },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: 10,
         },
       },
@@ -639,11 +607,15 @@ export const getAdminProductById = async (req: Request, res: Response) => {
       product,
     });
   } catch (error) {
-    return getErrorResponse(res, error);
+    return handleAdminProductError(res, error, next);
   }
 };
 
-export const createAdminProduct = async (req: Request, res: Response) => {
+export const createAdminProduct = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     const body = req.body as Record<string, unknown>;
 
@@ -774,11 +746,15 @@ export const createAdminProduct = async (req: Request, res: Response) => {
       product,
     });
   } catch (error) {
-    return getErrorResponse(res, error);
+    return handleAdminProductError(res, error, next);
   }
 };
 
-export const updateAdminProduct = async (req: Request, res: Response) => {
+export const updateAdminProduct = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     const id = getString(req.params.id);
 
@@ -875,7 +851,9 @@ export const updateAdminProduct = async (req: Request, res: Response) => {
         );
       }
 
-      data.category = { connect: { id: categoryId } };
+      data.category = {
+        connect: { id: categoryId },
+      };
     }
 
     if (body.pricingType !== undefined) {
@@ -960,41 +938,67 @@ export const updateAdminProduct = async (req: Request, res: Response) => {
       await verifyCloudinaryImages(images);
     }
 
-    const oldImages =
-      images !== undefined
-        ? await prisma.productImage.findMany({
-            where: { productId: id },
-            select: { publicId: true },
-          })
-        : [];
+    const result = await prisma.$transaction(
+      async (tx) => {
+        // Serialize updates to this product.
+        const lockedProducts = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT "id"
+          FROM "Product"
+          WHERE "id" = ${id}
+          FOR UPDATE
+        `;
 
-    const product = await prisma.$transaction(async (tx) => {
-      if (images !== undefined) {
-        await tx.productImage.deleteMany({
-          where: { productId: id },
+        if (lockedProducts.length === 0) {
+          throw new AdminProductError("Product not found.", 404);
+        }
+
+        // Read the current image records after acquiring the lock.
+        const oldImages =
+          images !== undefined
+            ? await tx.productImage.findMany({
+                where: { productId: id },
+                select: { publicId: true },
+              })
+            : [];
+
+        if (images !== undefined) {
+          await tx.productImage.deleteMany({
+            where: { productId: id },
+          });
+
+          data.images = {
+            create: images.map((image) => ({
+              imageUrl: image.imageUrl,
+              publicId: image.publicId,
+              altText: image.altText,
+              isPrimary: image.isPrimary === true,
+            })),
+          };
+        }
+
+        const product = await tx.product.update({
+          where: { id },
+          data,
+          include: productListInclude,
         });
 
-        data.images = {
-          create: images.map((image) => ({
-            imageUrl: image.imageUrl,
-            publicId: image.publicId,
-            altText: image.altText,
-            isPrimary: image.isPrimary === true,
-          })),
+        return {
+          product,
+          oldImages,
         };
-      }
+      },
+      {
+        maxWait: 5000,
+        timeout: 10000,
+      },
+    );
 
-      return tx.product.update({
-        where: { id },
-        data,
-        include: productListInclude,
-      });
-    });
+    const product = result.product;
 
     if (images !== undefined) {
       const retainedPublicIds = new Set(images.map((image) => image.publicId));
 
-      const removedPublicIds = oldImages
+      const removedPublicIds = result.oldImages
         .map((image) => image.publicId)
         .filter(
           (publicId): publicId is string =>
@@ -1010,11 +1014,15 @@ export const updateAdminProduct = async (req: Request, res: Response) => {
       product,
     });
   } catch (error) {
-    return getErrorResponse(res, error);
+    return handleAdminProductError(res, error, next);
   }
 };
 
-export const updateAdminProductStatus = async (req: Request, res: Response) => {
+export const updateAdminProductStatus = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     const id = getString(req.params.id);
 
@@ -1056,6 +1064,6 @@ export const updateAdminProductStatus = async (req: Request, res: Response) => {
       product,
     });
   } catch (error) {
-    return getErrorResponse(res, error);
+    return handleAdminProductError(res, error, next);
   }
 };

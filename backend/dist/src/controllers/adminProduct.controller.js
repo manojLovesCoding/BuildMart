@@ -25,9 +25,7 @@ const parsePositiveInteger = (value, fallback, maximum) => {
         return null;
     }
     const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed) ||
-        parsed < 1 ||
-        parsed > maximum) {
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maximum) {
         return null;
     }
     return parsed;
@@ -181,7 +179,7 @@ async function deleteCloudinaryImages(publicIds) {
         }
     });
 }
-function getErrorResponse(res, error) {
+function handleAdminProductError(res, error, next) {
     if (error instanceof AdminProductError) {
         return res.status(error.statusCode).json({
             success: false,
@@ -195,11 +193,7 @@ function getErrorResponse(res, error) {
             message: "A product with this SKU or slug already exists.",
         });
     }
-    console.error("Admin product error:", error);
-    return res.status(500).json({
-        success: false,
-        message: "An unexpected error occurred while processing the product.",
-    });
+    return next(error);
 }
 const productListInclude = {
     category: {
@@ -220,7 +214,7 @@ const productListInclude = {
         orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
     },
 };
-export const getAdminProductCategories = async (_req, res) => {
+export const getAdminProductCategories = async (_req, res, next) => {
     try {
         const categories = await prisma.category.findMany({
             where: { isActive: true },
@@ -239,7 +233,7 @@ export const getAdminProductCategories = async (_req, res) => {
         });
     }
     catch (error) {
-        return getErrorResponse(res, error);
+        return handleAdminProductError(res, error, next);
     }
 };
 export const getAdminProducts = async (req, res, next) => {
@@ -253,8 +247,7 @@ export const getAdminProducts = async (req, res, next) => {
             throw new AdminProductError(`Limit must be between 1 and ${MAX_LIMIT}.`);
         }
         const searchValue = req.query.search;
-        if (searchValue !== undefined &&
-            typeof searchValue !== "string") {
+        if (searchValue !== undefined && typeof searchValue !== "string") {
             throw new AdminProductError("Invalid search parameter.");
         }
         const search = typeof searchValue === "string" ? searchValue.trim() : "";
@@ -262,13 +255,10 @@ export const getAdminProducts = async (req, res, next) => {
             throw new AdminProductError(`Search cannot exceed ${MAX_SEARCH_LENGTH} characters.`);
         }
         const categoryValue = req.query.categoryId;
-        if (categoryValue !== undefined &&
-            typeof categoryValue !== "string") {
+        if (categoryValue !== undefined && typeof categoryValue !== "string") {
             throw new AdminProductError("Invalid category ID.");
         }
-        const categoryId = typeof categoryValue === "string"
-            ? categoryValue.trim()
-            : "";
+        const categoryId = typeof categoryValue === "string" ? categoryValue.trim() : "";
         if (categoryId.length > MAX_CATEGORY_ID_LENGTH) {
             throw new AdminProductError("Invalid category ID.");
         }
@@ -277,16 +267,13 @@ export const getAdminProducts = async (req, res, next) => {
             typeof pricingTypeValue !== "string") {
             throw new AdminProductError("Invalid product pricing type.");
         }
-        const pricingType = typeof pricingTypeValue === "string"
-            ? pricingTypeValue.trim()
-            : "";
+        const pricingType = typeof pricingTypeValue === "string" ? pricingTypeValue.trim() : "";
         if (pricingType &&
             !pricingTypes.includes(pricingType)) {
             throw new AdminProductError("Invalid product pricing type.");
         }
         const statusValue = req.query.status;
-        if (statusValue !== undefined &&
-            typeof statusValue !== "string") {
+        if (statusValue !== undefined && typeof statusValue !== "string") {
             throw new AdminProductError("Invalid product status.");
         }
         const status = typeof statusValue === "string"
@@ -296,13 +283,10 @@ export const getAdminProducts = async (req, res, next) => {
             throw new AdminProductError("Status must be ALL, ACTIVE or INACTIVE.");
         }
         const sortValue = req.query.sort;
-        if (sortValue !== undefined &&
-            typeof sortValue !== "string") {
+        if (sortValue !== undefined && typeof sortValue !== "string") {
             throw new AdminProductError("Invalid product sorting option.");
         }
-        const sort = typeof sortValue === "string"
-            ? sortValue.trim()
-            : "newest";
+        const sort = typeof sortValue === "string" ? sortValue.trim() : "newest";
         const allowedSortOptions = [
             "newest",
             "name_asc",
@@ -396,7 +380,7 @@ export const getAdminProducts = async (req, res, next) => {
         next(error);
     }
 };
-export const getAdminProductById = async (req, res) => {
+export const getAdminProductById = async (req, res, next) => {
     try {
         const id = getString(req.params.id);
         if (!id) {
@@ -418,7 +402,7 @@ export const getAdminProductById = async (req, res) => {
                 },
                 inventory: true,
                 stockMovements: {
-                    orderBy: { createdAt: "desc" },
+                    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                     take: 10,
                 },
             },
@@ -433,10 +417,10 @@ export const getAdminProductById = async (req, res) => {
         });
     }
     catch (error) {
-        return getErrorResponse(res, error);
+        return handleAdminProductError(res, error, next);
     }
 };
-export const createAdminProduct = async (req, res) => {
+export const createAdminProduct = async (req, res, next) => {
     try {
         const body = req.body;
         const name = getString(body.name);
@@ -532,10 +516,10 @@ export const createAdminProduct = async (req, res) => {
         });
     }
     catch (error) {
-        return getErrorResponse(res, error);
+        return handleAdminProductError(res, error, next);
     }
 };
-export const updateAdminProduct = async (req, res) => {
+export const updateAdminProduct = async (req, res, next) => {
     try {
         const id = getString(req.params.id);
         if (!id) {
@@ -604,7 +588,9 @@ export const updateAdminProduct = async (req, res) => {
             if (!category) {
                 throw new AdminProductError("The selected category does not exist or is inactive.", 404);
             }
-            data.category = { connect: { id: categoryId } };
+            data.category = {
+                connect: { id: categoryId },
+            };
         }
         if (body.pricingType !== undefined) {
             const pricingType = getString(body.pricingType);
@@ -667,13 +653,24 @@ export const updateAdminProduct = async (req, res) => {
         if (images !== undefined) {
             await verifyCloudinaryImages(images);
         }
-        const oldImages = images !== undefined
-            ? await prisma.productImage.findMany({
-                where: { productId: id },
-                select: { publicId: true },
-            })
-            : [];
-        const product = await prisma.$transaction(async (tx) => {
+        const result = await prisma.$transaction(async (tx) => {
+            // Serialize updates to this product.
+            const lockedProducts = await tx.$queryRaw `
+          SELECT "id"
+          FROM "Product"
+          WHERE "id" = ${id}
+          FOR UPDATE
+        `;
+            if (lockedProducts.length === 0) {
+                throw new AdminProductError("Product not found.", 404);
+            }
+            // Read the current image records after acquiring the lock.
+            const oldImages = images !== undefined
+                ? await tx.productImage.findMany({
+                    where: { productId: id },
+                    select: { publicId: true },
+                })
+                : [];
             if (images !== undefined) {
                 await tx.productImage.deleteMany({
                     where: { productId: id },
@@ -687,15 +684,23 @@ export const updateAdminProduct = async (req, res) => {
                     })),
                 };
             }
-            return tx.product.update({
+            const product = await tx.product.update({
                 where: { id },
                 data,
                 include: productListInclude,
             });
+            return {
+                product,
+                oldImages,
+            };
+        }, {
+            maxWait: 5000,
+            timeout: 10000,
         });
+        const product = result.product;
         if (images !== undefined) {
             const retainedPublicIds = new Set(images.map((image) => image.publicId));
-            const removedPublicIds = oldImages
+            const removedPublicIds = result.oldImages
                 .map((image) => image.publicId)
                 .filter((publicId) => publicId !== null && !retainedPublicIds.has(publicId));
             await deleteCloudinaryImages(removedPublicIds);
@@ -707,10 +712,10 @@ export const updateAdminProduct = async (req, res) => {
         });
     }
     catch (error) {
-        return getErrorResponse(res, error);
+        return handleAdminProductError(res, error, next);
     }
 };
-export const updateAdminProductStatus = async (req, res) => {
+export const updateAdminProductStatus = async (req, res, next) => {
     try {
         const id = getString(req.params.id);
         if (!id) {
@@ -744,6 +749,6 @@ export const updateAdminProductStatus = async (req, res) => {
         });
     }
     catch (error) {
-        return getErrorResponse(res, error);
+        return handleAdminProductError(res, error, next);
     }
 };
