@@ -1,101 +1,90 @@
-
-import type { Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 import { OrderStatus } from "../../../generated/prisma/client.js";
 import prisma from "../../config/prisma.js";
 
 export const getEmployeeDashboard = async (
   _req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
-    const [
-      totalOrders,
-      pendingOrders,
-      recentOrders,
-      inventoryRecords,
-    ] = await Promise.all([
-      prisma.order.count(),
+    const [totalOrders, pendingOrders, recentOrders, lowStockRecords] =
+      await Promise.all([
+        prisma.order.count(),
 
-      prisma.order.count({
-        where: {
-          status: {
-            in: [
-              OrderStatus.PLACED,
-              OrderStatus.CONFIRMED,
-              OrderStatus.PROCESSING,
-              OrderStatus.PACKED,
-            ],
-          },
-        },
-      }),
-
-      prisma.order.findMany({
-        take: 5,
-        orderBy: {
-          createdAt: "desc",
-        },
-        select: {
-          id: true,
-          orderNumber: true,
-          status: true,
-          fulfillmentType: true,
-          totalAmount: true,
-          createdAt: true,
-          user: {
-            select: {
-              name: true,
+        prisma.order.count({
+          where: {
+            status: {
+              in: [
+                OrderStatus.PLACED,
+                OrderStatus.CONFIRMED,
+                OrderStatus.PROCESSING,
+                OrderStatus.PACKED,
+              ],
             },
           },
-          payments: {
-            orderBy: {
-              createdAt: "desc",
-            },
-            take: 1,
-            select: {
-              method: true,
-              status: true,
-            },
-          },
-        },
-      }),
+        }),
 
-      prisma.inventory.findMany({
-        where: {
-          product: {
-            isActive: true,
-          },
-        },
-        select: {
-          quantity: true,
-          minStock: true,
-          product: {
-            select: {
-              id: true,
-              name: true,
-              sku: true,
-              unit: true,
+        prisma.order.findMany({
+          take: 5,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: {
+            id: true,
+            orderNumber: true,
+            status: true,
+            fulfillmentType: true,
+            totalAmount: true,
+            createdAt: true,
+            user: {
+              select: {
+                name: true,
+              },
+            },
+            payments: {
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              take: 1,
+              select: {
+                method: true,
+                status: true,
+              },
             },
           },
-        },
-      }),
-    ]);
+        }),
 
-    const lowStockProducts = inventoryRecords
-      .filter(
-        (item) => Number(item.quantity) <= Number(item.minStock),
-      )
-      .sort(
-        (a, b) => Number(a.quantity) - Number(b.quantity),
-      )
-      .slice(0, 5)
-      .map((item) => ({
-        productId: item.product.id,
-        name: item.product.name,
-        sku: item.product.sku,
-        unit: item.product.unit,
-        quantity: Number(item.quantity),
-        minStock: Number(item.minStock),
-      }));
+        prisma.inventory.findMany({
+          where: {
+            product: {
+              isActive: true,
+            },
+            quantity: {
+              lte: prisma.inventory.fields.minStock,
+            },
+          },
+          take: 5,
+          orderBy: [{ quantity: "asc" }, { productId: "asc" }],
+          select: {
+            quantity: true,
+            minStock: true,
+            product: {
+              select: {
+                id: true,
+                name: true,
+                sku: true,
+                unit: true,
+              },
+            },
+          },
+        }),
+      ]);
+
+    const lowStockProducts = lowStockRecords.map((item) => ({
+      productId: item.product.id,
+      name: item.product.name,
+      sku: item.product.sku,
+      unit: item.product.unit,
+      quantity: Number(item.quantity),
+      minStock: Number(item.minStock),
+    }));
 
     res.status(200).json({
       success: true,
@@ -119,11 +108,6 @@ export const getEmployeeDashboard = async (
       },
     });
   } catch (error) {
-    console.error("Employee dashboard error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "Unable to load employee dashboard.",
-    });
+    next(error);
   }
 };
