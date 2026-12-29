@@ -22,13 +22,9 @@ const MAX_SEARCH_LENGTH = 100;
 const ALLOWED_STATUS_TRANSITIONS: Partial<Record<OrderStatus, OrderStatus[]>> =
   {
     [OrderStatus.PLACED]: [OrderStatus.CONFIRMED],
-
     [OrderStatus.CONFIRMED]: [OrderStatus.PROCESSING],
-
     [OrderStatus.PROCESSING]: [OrderStatus.PACKED],
-
     [OrderStatus.SHIPPED]: [OrderStatus.DELIVERED],
-
     [OrderStatus.READY_FOR_PICKUP]: [OrderStatus.COLLECTED],
   };
 
@@ -61,76 +57,79 @@ const isOrderStatus = (value: unknown): value is OrderStatus => {
   );
 };
 
-const getOrderSearchFilter = (search: string): Prisma.OrderWhereInput => {
-  return {
-    OR: [
-      {
-        orderNumber: {
+const getOrderSearchFilter = (search: string): Prisma.OrderWhereInput => ({
+  OR: [
+    {
+      orderNumber: {
+        contains: search,
+        mode: "insensitive",
+      },
+    },
+    {
+      deliveryName: {
+        contains: search,
+        mode: "insensitive",
+      },
+    },
+    {
+      deliveryPhone: {
+        contains: search,
+        mode: "insensitive",
+      },
+    },
+    {
+      city: {
+        contains: search,
+        mode: "insensitive",
+      },
+    },
+    {
+      postalCode: {
+        contains: search,
+        mode: "insensitive",
+      },
+    },
+    {
+      user: {
+        name: {
           contains: search,
           mode: "insensitive",
         },
       },
-      {
-        deliveryName: {
+    },
+    {
+      user: {
+        email: {
           contains: search,
           mode: "insensitive",
         },
       },
-      {
-        deliveryPhone: {
+    },
+    {
+      user: {
+        phone: {
           contains: search,
           mode: "insensitive",
         },
       },
-      {
-        city: {
-          contains: search,
-          mode: "insensitive",
-        },
-      },
-      {
-        postalCode: {
-          contains: search,
-          mode: "insensitive",
-        },
-      },
-      {
-        user: {
-          name: {
+    },
+    {
+      items: {
+        some: {
+          productName: {
             contains: search,
             mode: "insensitive",
           },
         },
       },
-      {
-        user: {
-          email: {
-            contains: search,
-            mode: "insensitive",
-          },
-        },
-      },
-      {
-        user: {
-          phone: {
-            contains: search,
-            mode: "insensitive",
-          },
-        },
-      },
-      {
-        items: {
-          some: {
-            productName: {
-              contains: search,
-              mode: "insensitive",
-            },
-          },
-        },
-      },
-    ],
-  };
-};
+    },
+  ],
+});
+
+const latestPaymentOrder = [
+  { createdAt: "desc" as const },
+  { id: "desc" as const },
+];
 
 /**
  * GET /api/admin/orders
@@ -159,7 +158,6 @@ export const getAdminOrders = async (
       throw new AdminOrderError(`Limit must be between 1 and ${MAX_LIMIT}.`);
     }
 
-    // Validate search input.
     const searchValue = req.query.search;
 
     if (searchValue !== undefined && typeof searchValue !== "string") {
@@ -174,7 +172,6 @@ export const getAdminOrders = async (
       );
     }
 
-    // Validate status input.
     const statusValue = req.query.status;
 
     if (statusValue !== undefined && typeof statusValue !== "string") {
@@ -188,23 +185,19 @@ export const getAdminOrders = async (
       throw new AdminOrderError("Invalid order status.");
     }
 
-    // Build database filters.
     const where: Prisma.OrderWhereInput = {};
 
     if (status && status !== "ALL") {
-      where.status = status as OrderStatus;
-    }
+  where.status = status as OrderStatus;
+}
 
     if (search) {
-      Object.assign(where, getOrderSearchFilter(search));
+      where.OR = getOrderSearchFilter(search).OR;
     }
 
-    // Count matching records before pagination.
     const totalOrders = await prisma.order.count({ where });
 
     const totalPages = Math.max(1, Math.ceil(totalOrders / limit));
-
-    // Keep requested page within available pages.
     const currentPage = Math.min(page, totalPages);
     const skip = (currentPage - 1) * limit;
 
@@ -223,7 +216,8 @@ export const getAdminOrders = async (
           },
         },
         payments: {
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: 1,
+          orderBy: latestPaymentOrder,
           select: {
             id: true,
             method: true,
@@ -276,6 +270,7 @@ export const getAdminOrders = async (
 export const getAdminOrderById = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
     const id = req.params.id;
@@ -315,9 +310,7 @@ export const getAdminOrderById = async (
           },
         },
         payments: {
-          orderBy: {
-            createdAt: "desc",
-          },
+          orderBy: latestPaymentOrder,
         },
       },
     });
@@ -339,12 +332,7 @@ export const getAdminOrderById = async (
       return;
     }
 
-    console.error("Get admin order details error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "Failed to retrieve order details.",
-    });
+    next(error);
   }
 };
 
@@ -359,6 +347,7 @@ export const getAdminOrderById = async (
 export const updateAdminOrderStatus = async (
   req: Request,
   res: Response,
+  next: NextFunction,
 ): Promise<void> => {
   try {
     const id = req.params.id;
@@ -416,7 +405,6 @@ export const updateAdminOrderStatus = async (
         let allowedTransitions =
           ALLOWED_STATUS_TRANSITIONS[existingOrder.status] ?? [];
 
-        // PACKED has different next statuses depending on fulfillment.
         if (existingOrder.status === OrderStatus.PACKED) {
           allowedTransitions =
             existingOrder.fulfillmentType === FulfillmentType.HOME_DELIVERY
@@ -448,9 +436,8 @@ export const updateAdminOrderStatus = async (
             },
             items: true,
             payments: {
-              orderBy: {
-                createdAt: "desc",
-              },
+              take: 1,
+              orderBy: latestPaymentOrder,
             },
           },
         });
@@ -475,11 +462,6 @@ export const updateAdminOrderStatus = async (
       return;
     }
 
-    console.error("Update admin order status error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "Failed to update order status.",
-    });
+    next(error);
   }
 };

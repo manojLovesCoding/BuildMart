@@ -37,76 +37,78 @@ const isOrderStatus = (value) => {
     return (typeof value === "string" &&
         Object.values(OrderStatus).includes(value));
 };
-const getOrderSearchFilter = (search) => {
-    return {
-        OR: [
-            {
-                orderNumber: {
+const getOrderSearchFilter = (search) => ({
+    OR: [
+        {
+            orderNumber: {
+                contains: search,
+                mode: "insensitive",
+            },
+        },
+        {
+            deliveryName: {
+                contains: search,
+                mode: "insensitive",
+            },
+        },
+        {
+            deliveryPhone: {
+                contains: search,
+                mode: "insensitive",
+            },
+        },
+        {
+            city: {
+                contains: search,
+                mode: "insensitive",
+            },
+        },
+        {
+            postalCode: {
+                contains: search,
+                mode: "insensitive",
+            },
+        },
+        {
+            user: {
+                name: {
                     contains: search,
                     mode: "insensitive",
                 },
             },
-            {
-                deliveryName: {
+        },
+        {
+            user: {
+                email: {
                     contains: search,
                     mode: "insensitive",
                 },
             },
-            {
-                deliveryPhone: {
+        },
+        {
+            user: {
+                phone: {
                     contains: search,
                     mode: "insensitive",
                 },
             },
-            {
-                city: {
-                    contains: search,
-                    mode: "insensitive",
-                },
-            },
-            {
-                postalCode: {
-                    contains: search,
-                    mode: "insensitive",
-                },
-            },
-            {
-                user: {
-                    name: {
+        },
+        {
+            items: {
+                some: {
+                    productName: {
                         contains: search,
                         mode: "insensitive",
                     },
                 },
             },
-            {
-                user: {
-                    email: {
-                        contains: search,
-                        mode: "insensitive",
-                    },
-                },
-            },
-            {
-                user: {
-                    phone: {
-                        contains: search,
-                        mode: "insensitive",
-                    },
-                },
-            },
-            {
-                items: {
-                    some: {
-                        productName: {
-                            contains: search,
-                            mode: "insensitive",
-                        },
-                    },
-                },
-            },
-        ],
-    };
-};
+        },
+    ],
+});
+const latestPaymentOrder = [
+    { createdAt: "desc" },
+    { id: "desc" },
+];
 /**
  * GET /api/admin/orders
  *
@@ -122,7 +124,6 @@ export const getAdminOrders = async (req, res, next) => {
         if (limit === null) {
             throw new AdminOrderError(`Limit must be between 1 and ${MAX_LIMIT}.`);
         }
-        // Validate search input.
         const searchValue = req.query.search;
         if (searchValue !== undefined && typeof searchValue !== "string") {
             throw new AdminOrderError("Invalid search parameter.");
@@ -131,7 +132,6 @@ export const getAdminOrders = async (req, res, next) => {
         if (search.length > MAX_SEARCH_LENGTH) {
             throw new AdminOrderError(`Search cannot exceed ${MAX_SEARCH_LENGTH} characters.`);
         }
-        // Validate status input.
         const statusValue = req.query.status;
         if (statusValue !== undefined && typeof statusValue !== "string") {
             throw new AdminOrderError("Invalid order status.");
@@ -140,18 +140,15 @@ export const getAdminOrders = async (req, res, next) => {
         if (status && status !== "ALL" && !isOrderStatus(status)) {
             throw new AdminOrderError("Invalid order status.");
         }
-        // Build database filters.
         const where = {};
         if (status && status !== "ALL") {
             where.status = status;
         }
         if (search) {
-            Object.assign(where, getOrderSearchFilter(search));
+            where.OR = getOrderSearchFilter(search).OR;
         }
-        // Count matching records before pagination.
         const totalOrders = await prisma.order.count({ where });
         const totalPages = Math.max(1, Math.ceil(totalOrders / limit));
-        // Keep requested page within available pages.
         const currentPage = Math.min(page, totalPages);
         const skip = (currentPage - 1) * limit;
         const orders = await prisma.order.findMany({
@@ -169,7 +166,8 @@ export const getAdminOrders = async (req, res, next) => {
                     },
                 },
                 payments: {
-                    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                    take: 1,
+                    orderBy: latestPaymentOrder,
                     select: {
                         id: true,
                         method: true,
@@ -217,7 +215,7 @@ export const getAdminOrders = async (req, res, next) => {
  *
  * Get complete details of a specific customer order.
  */
-export const getAdminOrderById = async (req, res) => {
+export const getAdminOrderById = async (req, res, next) => {
     try {
         const id = req.params.id;
         if (typeof id !== "string" || !id.trim()) {
@@ -254,9 +252,7 @@ export const getAdminOrderById = async (req, res) => {
                     },
                 },
                 payments: {
-                    orderBy: {
-                        createdAt: "desc",
-                    },
+                    orderBy: latestPaymentOrder,
                 },
             },
         });
@@ -276,11 +272,7 @@ export const getAdminOrderById = async (req, res) => {
             });
             return;
         }
-        console.error("Get admin order details error:", error);
-        res.status(500).json({
-            success: false,
-            message: "Failed to retrieve order details.",
-        });
+        next(error);
     }
 };
 /**
@@ -291,7 +283,7 @@ export const getAdminOrderById = async (req, res) => {
  * Cancellation and refunds are deliberately excluded.
  * They must use the dedicated cancellation/refund workflow.
  */
-export const updateAdminOrderStatus = async (req, res) => {
+export const updateAdminOrderStatus = async (req, res, next) => {
     try {
         const id = req.params.id;
         const { status } = req.body;
@@ -332,7 +324,6 @@ export const updateAdminOrderStatus = async (req, res) => {
                 throw new AdminOrderError("The order already has this status.");
             }
             let allowedTransitions = ALLOWED_STATUS_TRANSITIONS[existingOrder.status] ?? [];
-            // PACKED has different next statuses depending on fulfillment.
             if (existingOrder.status === OrderStatus.PACKED) {
                 allowedTransitions =
                     existingOrder.fulfillmentType === FulfillmentType.HOME_DELIVERY
@@ -360,9 +351,8 @@ export const updateAdminOrderStatus = async (req, res) => {
                     },
                     items: true,
                     payments: {
-                        orderBy: {
-                            createdAt: "desc",
-                        },
+                        take: 1,
+                        orderBy: latestPaymentOrder,
                     },
                 },
             });
@@ -384,10 +374,6 @@ export const updateAdminOrderStatus = async (req, res) => {
             });
             return;
         }
-        console.error("Update admin order status error:", error);
-        res.status(500).json({
-            success: false,
-            message: "Failed to update order status.",
-        });
+        next(error);
     }
 };
