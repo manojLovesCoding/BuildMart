@@ -1,4 +1,4 @@
-import type { Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 import {
   MeasurementUnit,
   ProductPricingType,
@@ -21,6 +21,39 @@ class AdminProductError extends Error {
 const pricingTypes = Object.values(ProductPricingType);
 const measurementUnits = Object.values(MeasurementUnit);
 
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 10;
+const MAX_PAGE = 100000;
+const MAX_LIMIT = 50;
+const MAX_SEARCH_LENGTH = 100;
+const MAX_CATEGORY_ID_LENGTH = 100;
+
+const parsePositiveInteger = (
+  value: unknown,
+  fallback: number,
+  maximum: number,
+): number | null => {
+  if (value === undefined) {
+    return fallback;
+  }
+
+  if (typeof value !== "string" || !/^\d+$/.test(value)) {
+    return null;
+  }
+
+  const parsed = Number(value);
+
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < 1 ||
+    parsed > maximum
+  ) {
+    return null;
+  }
+
+  return parsed;
+};
+
 type ProductImageInput = {
   imageUrl: string;
   publicId: string;
@@ -32,9 +65,6 @@ function getString(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim() : undefined;
 }
 
-function getQueryString(value: unknown): string | undefined {
-  return typeof value === "string" ? value.trim() : undefined;
-}
 
 function parseNonNegativeNumber(
   value: unknown,
@@ -345,31 +375,83 @@ export const getAdminProductCategories = async (
   }
 };
 
-export const getAdminProducts = async (req: Request, res: Response) => {
+export const getAdminProducts = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
   try {
-    const search = getQueryString(req.query.search);
-    const categoryId = getQueryString(req.query.categoryId);
-    const pricingType = getQueryString(req.query.pricingType);
-    const status = getQueryString(req.query.status) || "ALL";
-    const sort = getQueryString(req.query.sort) || "newest";
+    const page = parsePositiveInteger(
+      req.query.page,
+      DEFAULT_PAGE,
+      MAX_PAGE,
+    );
 
-    const pageValue = Number(getQueryString(req.query.page) || 1);
-    const limitValue = Number(getQueryString(req.query.limit) || 10);
+    const limit = parsePositiveInteger(
+      req.query.limit,
+      DEFAULT_LIMIT,
+      MAX_LIMIT,
+    );
 
-    if (
-      !Number.isInteger(pageValue) ||
-      pageValue < 1 ||
-      !Number.isInteger(limitValue) ||
-      limitValue < 1
-    ) {
+    if (page === null) {
+      throw new AdminProductError("Invalid page number.");
+    }
+
+    if (limit === null) {
       throw new AdminProductError(
-        "Page and limit must be positive whole numbers.",
+        `Limit must be between 1 and ${MAX_LIMIT}.`,
       );
     }
 
-    if (limitValue > 50) {
-      throw new AdminProductError("Limit cannot exceed 50.");
+    const searchValue = req.query.search;
+
+    if (
+      searchValue !== undefined &&
+      typeof searchValue !== "string"
+    ) {
+      throw new AdminProductError("Invalid search parameter.");
     }
+
+    const search =
+      typeof searchValue === "string" ? searchValue.trim() : "";
+
+    if (search.length > MAX_SEARCH_LENGTH) {
+      throw new AdminProductError(
+        `Search cannot exceed ${MAX_SEARCH_LENGTH} characters.`,
+      );
+    }
+
+    const categoryValue = req.query.categoryId;
+
+    if (
+      categoryValue !== undefined &&
+      typeof categoryValue !== "string"
+    ) {
+      throw new AdminProductError("Invalid category ID.");
+    }
+
+    const categoryId =
+      typeof categoryValue === "string"
+        ? categoryValue.trim()
+        : "";
+
+    if (categoryId.length > MAX_CATEGORY_ID_LENGTH) {
+      throw new AdminProductError("Invalid category ID.");
+    }
+
+    const pricingTypeValue = req.query.pricingType;
+
+    if (
+      pricingTypeValue !== undefined &&
+      typeof pricingTypeValue !== "string"
+    ) {
+      throw new AdminProductError("Invalid product pricing type.");
+    }
+
+    const pricingType =
+      typeof pricingTypeValue === "string"
+        ? pricingTypeValue.trim()
+        : "";
 
     if (
       pricingType &&
@@ -378,28 +460,87 @@ export const getAdminProducts = async (req: Request, res: Response) => {
       throw new AdminProductError("Invalid product pricing type.");
     }
 
-    if (!["ALL", "ACTIVE", "INACTIVE"].includes(status)) {
-      throw new AdminProductError("Status must be ALL, ACTIVE or INACTIVE.");
+    const statusValue = req.query.status;
+
+    if (
+      statusValue !== undefined &&
+      typeof statusValue !== "string"
+    ) {
+      throw new AdminProductError("Invalid product status.");
     }
 
-    const orderBy: Prisma.ProductOrderByWithRelationInput =
-      sort === "name_asc"
-        ? { name: "asc" }
+    const status =
+      typeof statusValue === "string"
+        ? statusValue.trim().toUpperCase()
+        : "ALL";
+
+    if (!["ALL", "ACTIVE", "INACTIVE"].includes(status)) {
+      throw new AdminProductError(
+        "Status must be ALL, ACTIVE or INACTIVE.",
+      );
+    }
+
+    const sortValue = req.query.sort;
+
+    if (
+      sortValue !== undefined &&
+      typeof sortValue !== "string"
+    ) {
+      throw new AdminProductError("Invalid product sorting option.");
+    }
+
+    const sort =
+      typeof sortValue === "string"
+        ? sortValue.trim()
+        : "newest";
+
+    const allowedSortOptions = [
+      "newest",
+      "name_asc",
+      "name_desc",
+      "price_asc",
+      "price_desc",
+    ];
+
+    if (!allowedSortOptions.includes(sort)) {
+      throw new AdminProductError("Invalid product sorting option.");
+    }
+
+    const orderBy: Prisma.ProductOrderByWithRelationInput[] = [
+      ...(sort === "name_asc"
+        ? [{ name: "asc" as const }]
         : sort === "name_desc"
-          ? { name: "desc" }
+          ? [{ name: "desc" as const }]
           : sort === "price_asc"
-            ? { price: "asc" }
+            ? [{ price: "asc" as const }]
             : sort === "price_desc"
-              ? { price: "desc" }
-              : { createdAt: "desc" };
+              ? [{ price: "desc" as const }]
+              : [{ createdAt: "desc" as const }]),
+      { id: "desc" },
+    ];
 
     const where: Prisma.ProductWhereInput = {
       ...(search
         ? {
             OR: [
-              { name: { contains: search, mode: "insensitive" } },
-              { sku: { contains: search, mode: "insensitive" } },
-              { brand: { contains: search, mode: "insensitive" } },
+              {
+                name: {
+                  contains: search,
+                  mode: "insensitive",
+                },
+              },
+              {
+                sku: {
+                  contains: search,
+                  mode: "insensitive",
+                },
+              },
+              {
+                brand: {
+                  contains: search,
+                  mode: "insensitive",
+                },
+              },
             ],
           }
         : {}),
@@ -414,38 +555,47 @@ export const getAdminProducts = async (req: Request, res: Response) => {
           : {}),
     };
 
-    const page = pageValue;
-    const limit = limitValue;
-    const skip = (page - 1) * limit;
+    const totalProducts = await prisma.product.count({ where });
 
-    const [products, totalProducts] = await prisma.$transaction([
-      prisma.product.findMany({
-        where,
-        include: productListInclude,
-        orderBy,
-        skip,
-        take: limit,
-      }),
-      prisma.product.count({ where }),
-    ]);
+    const totalPages = Math.max(
+      1,
+      Math.ceil(totalProducts / limit),
+    );
 
-    const totalPages = Math.ceil(totalProducts / limit);
+    const currentPage = Math.min(page, totalPages);
+    const skip = (currentPage - 1) * limit;
 
-    return res.status(200).json({
+    const products = await prisma.product.findMany({
+      where,
+      include: productListInclude,
+      orderBy,
+      skip,
+      take: limit,
+    });
+
+    res.status(200).json({
       success: true,
       message: "Products retrieved successfully.",
       products,
       pagination: {
-        currentPage: page,
+        currentPage,
         limit,
         totalProducts,
         totalPages,
-        hasNextPage: page < totalPages,
-        hasPreviousPage: page > 1,
+        hasNextPage: currentPage < totalPages,
+        hasPreviousPage: currentPage > 1,
       },
     });
   } catch (error) {
-    return getErrorResponse(res, error);
+    if (error instanceof AdminProductError) {
+      res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+      return;
+    }
+
+    next(error);
   }
 };
 
