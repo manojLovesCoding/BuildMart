@@ -9,13 +9,60 @@ class AdminInventoryError extends Error {
         this.statusCode = statusCode;
     }
 }
-const getParam = (value) => Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
-const getPositiveInteger = (value, fallback, maximum) => {
-    const parsed = Number(value);
-    if (!Number.isInteger(parsed) || parsed <= 0) {
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 10;
+const MAX_PAGE = 100000;
+const MAX_LIMIT = 100;
+const MAX_SEARCH_LENGTH = 100;
+const getQueryString = (value, fieldName, fallback = "") => {
+    if (value === undefined) {
         return fallback;
     }
-    return Math.min(parsed, maximum);
+    if (typeof value !== "string") {
+        throw new AdminInventoryError(`Invalid ${fieldName} parameter.`);
+    }
+    return value.trim();
+};
+const getParam = (value, fieldName) => {
+    if (typeof value !== "string" || !value.trim()) {
+        throw new AdminInventoryError(`${fieldName} is required.`);
+    }
+    return value.trim();
+};
+const getPagination = (req) => {
+    const rawPage = getQueryString(req.query.page, "page");
+    const rawLimit = getQueryString(req.query.limit, "limit");
+    const page = rawPage === "" ? DEFAULT_PAGE : Number(rawPage);
+    const limit = rawLimit === "" ? DEFAULT_LIMIT : Number(rawLimit);
+    if (!/^\d+$/.test(rawPage || String(DEFAULT_PAGE)) ||
+        !Number.isSafeInteger(page) ||
+        page < 1 ||
+        page > MAX_PAGE) {
+        throw new AdminInventoryError(`Page must be an integer between 1 and ${MAX_PAGE}.`);
+    }
+    if (!/^\d+$/.test(rawLimit || String(DEFAULT_LIMIT)) ||
+        !Number.isSafeInteger(limit) ||
+        limit < 1 ||
+        limit > MAX_LIMIT) {
+        throw new AdminInventoryError(`Limit must be an integer between 1 and ${MAX_LIMIT}.`);
+    }
+    return {
+        page,
+        limit,
+    };
+};
+const getPageDetails = (total, requestedPage, limit) => {
+    const totalPages = Math.ceil(total / limit);
+    const page = Math.min(requestedPage, Math.max(totalPages, 1));
+    return {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1,
+        skip: (page - 1) * limit,
+    };
 };
 const getDecimal = (value, fieldName, allowZero = false) => {
     if ((typeof value !== "number" && typeof value !== "string") ||
@@ -42,33 +89,37 @@ const getDecimal = (value, fieldName, allowZero = false) => {
     }
     return parsed;
 };
-const handleError = (res, error, fallbackMessage) => {
-    if (error instanceof AdminInventoryError) {
-        res.status(error.statusCode).json({
-            success: false,
-            message: error.message,
-        });
-        return;
+const getInventoryOrderBy = (sort) => {
+    switch (sort) {
+        case "NAME_DESC":
+            return [{ product: { name: "desc" } }, { id: "desc" }];
+        case "QUANTITY_ASC":
+            return [{ quantity: "asc" }, { id: "asc" }];
+        case "QUANTITY_DESC":
+            return [{ quantity: "desc" }, { id: "desc" }];
+        case "NAME_ASC":
+        default:
+            return [{ product: { name: "asc" } }, { id: "asc" }];
     }
-    console.error(fallbackMessage, error);
-    res.status(500).json({
-        success: false,
-        message: fallbackMessage,
-    });
 };
-const getPagination = (req) => {
-    const page = getPositiveInteger(req.query.page, 1, 1000000);
-    const limit = getPositiveInteger(req.query.limit, 10, 100);
-    return {
-        page,
-        limit,
-        skip: (page - 1) * limit,
-    };
+const inventoryProductSelect = {
+    id: true,
+    name: true,
+    sku: true,
+    brand: true,
+    unit: true,
+    price: true,
+    isActive: true,
+    category: {
+        select: {
+            name: true,
+        },
+    },
 };
 /**
  * GET /api/admin/inventory/summary
  */
-export const getAdminInventorySummary = async (_req, res) => {
+export const getAdminInventorySummary = async (_req, res, next) => {
     try {
         const [totalProducts, inventoryStats, lowStockRows, outOfStockCount] = await Promise.all([
             prisma.product.count({
@@ -88,11 +139,11 @@ export const getAdminInventorySummary = async (_req, res) => {
                 },
             }),
             prisma.$queryRaw `
-        SELECT COUNT(*) AS count
-        FROM "Inventory"
-        WHERE "quantity" > 0
-          AND "quantity" <= "minStock"
-      `,
+          SELECT COUNT(*) AS count
+          FROM "Inventory"
+          WHERE "quantity" > 0
+            AND "quantity" <= "minStock"
+        `,
             prisma.inventory.count({
                 where: {
                     quantity: {
@@ -114,7 +165,7 @@ export const getAdminInventorySummary = async (_req, res) => {
         });
     }
     catch (error) {
-        handleError(res, error, "Unable to fetch inventory summary.");
+        next(error);
     }
 };
 /**
@@ -127,47 +178,43 @@ export const getAdminInventorySummary = async (_req, res) => {
  * limit
  * sort = NAME_ASC | NAME_DESC | QUANTITY_ASC | QUANTITY_DESC
  */
-export const getAdminInventory = async (req, res) => {
+export const getAdminInventory = async (req, res, next) => {
     try {
-        const { page, limit, skip } = getPagination(req);
-        const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
-        const stockStatus = typeof req.query.stockStatus === "string" ? req.query.stockStatus : "ALL";
-        const sort = typeof req.query.sort === "string" ? req.query.sort : "NAME_ASC";
+        const { page: requestedPage, limit } = getPagination(req);
+        const search = getQueryString(req.query.search, "search");
+        if (search.length > MAX_SEARCH_LENGTH) {
+            throw new AdminInventoryError(`Search cannot exceed ${MAX_SEARCH_LENGTH} characters.`);
+        }
+        const stockStatus = getQueryString(req.query.stockStatus, "stock status", "ALL");
+        const sort = getQueryString(req.query.sort, "sort", "NAME_ASC");
         if (!["ALL", "LOW_STOCK", "OUT_OF_STOCK", "IN_STOCK"].includes(stockStatus)) {
             throw new AdminInventoryError("Invalid stock status filter.");
         }
         if (!["NAME_ASC", "NAME_DESC", "QUANTITY_ASC", "QUANTITY_DESC"].includes(sort)) {
             throw new AdminInventoryError("Invalid inventory sort option.");
         }
-        const orderBy = sort === "NAME_DESC"
-            ? { product: { name: "desc" } }
-            : sort === "QUANTITY_ASC"
-                ? { quantity: "asc" }
-                : sort === "QUANTITY_DESC"
-                    ? { quantity: "desc" }
-                    : { product: { name: "asc" } };
-        const productFilter = search
-            ? {
-                isActive: true,
-                OR: [
-                    {
-                        name: {
-                            contains: search,
-                            mode: "insensitive",
-                        },
-                    },
-                    {
-                        sku: {
-                            contains: search,
-                            mode: "insensitive",
-                        },
-                    },
-                ],
-            }
-            : {
-                isActive: true,
-            };
+        const orderBy = getInventoryOrderBy(sort);
+        // LOW_STOCK requires a column-to-column comparison.
+        // Count and paginate in PostgreSQL instead of loading every matching ID.
         if (stockStatus === "LOW_STOCK") {
+            const [countRows] = await Promise.all([
+                prisma.$queryRaw `
+          SELECT COUNT(*) AS count
+          FROM "Inventory" i
+          INNER JOIN "Product" p
+            ON p."id" = i."productId"
+          WHERE p."isActive" = true
+            AND i."quantity" > 0
+            AND i."quantity" <= i."minStock"
+            AND (
+              ${search} = ''
+              OR p."name" ILIKE ${`%${search}%`}
+              OR p."sku" ILIKE ${`%${search}%`}
+            )
+        `,
+            ]);
+            const total = Number(countRows[0]?.count ?? 0);
+            const pagination = getPageDetails(total, requestedPage, limit);
             const matchingRows = await prisma.$queryRaw `
         SELECT i."id"
         FROM "Inventory" i
@@ -181,11 +228,22 @@ export const getAdminInventory = async (req, res) => {
             OR p."name" ILIKE ${`%${search}%`}
             OR p."sku" ILIKE ${`%${search}%`}
           )
+        ORDER BY
+          CASE WHEN ${sort} = 'NAME_ASC'
+            THEN LOWER(p."name") END ASC NULLS LAST,
+          CASE WHEN ${sort} = 'NAME_DESC'
+            THEN LOWER(p."name") END DESC NULLS LAST,
+          CASE WHEN ${sort} = 'QUANTITY_ASC'
+            THEN i."quantity" END ASC NULLS LAST,
+          CASE WHEN ${sort} = 'QUANTITY_DESC'
+            THEN i."quantity" END DESC NULLS LAST,
+          i."id" ASC
+        LIMIT ${limit}
+        OFFSET ${pagination.skip}
       `;
             const ids = matchingRows.map((row) => row.id);
-            const [total, inventory] = await Promise.all([
-                Promise.resolve(ids.length),
-                prisma.inventory.findMany({
+            const inventoryRows = ids.length
+                ? await prisma.inventory.findMany({
                     where: {
                         id: {
                             in: ids,
@@ -193,39 +251,51 @@ export const getAdminInventory = async (req, res) => {
                     },
                     include: {
                         product: {
-                            select: {
-                                id: true,
-                                name: true,
-                                sku: true,
-                                brand: true,
-                                unit: true,
-                                price: true,
-                                isActive: true,
-                                category: {
-                                    select: {
-                                        name: true,
-                                    },
-                                },
-                            },
+                            select: inventoryProductSelect,
                         },
                     },
-                    orderBy,
-                    skip,
-                    take: limit,
-                }),
-            ]);
+                })
+                : [];
+            // findMany does not guarantee the order of IDs supplied in an IN clause.
+            const inventoryById = new Map(inventoryRows.map((item) => [item.id, item]));
+            const inventory = ids
+                .map((id) => inventoryById.get(id))
+                .filter((item) => item !== undefined);
             res.status(200).json({
                 success: true,
                 inventory,
                 pagination: {
-                    page,
-                    limit,
-                    total,
-                    totalPages: Math.ceil(total / limit),
+                    page: pagination.page,
+                    limit: pagination.limit,
+                    total: pagination.total,
+                    totalPages: pagination.totalPages,
+                    hasNextPage: pagination.hasNextPage,
+                    hasPreviousPage: pagination.hasPreviousPage,
                 },
             });
             return;
         }
+        const productFilter = {
+            isActive: true,
+            ...(search
+                ? {
+                    OR: [
+                        {
+                            name: {
+                                contains: search,
+                                mode: "insensitive",
+                            },
+                        },
+                        {
+                            sku: {
+                                contains: search,
+                                mode: "insensitive",
+                            },
+                        },
+                    ],
+                }
+                : {}),
+        };
         const where = {
             product: productFilter,
         };
@@ -239,59 +309,44 @@ export const getAdminInventory = async (req, res) => {
                 gt: 0,
             };
         }
-        const [total, inventory] = await Promise.all([
-            prisma.inventory.count({
-                where,
-            }),
-            prisma.inventory.findMany({
-                where,
-                include: {
-                    product: {
-                        select: {
-                            id: true,
-                            name: true,
-                            sku: true,
-                            brand: true,
-                            unit: true,
-                            price: true,
-                            isActive: true,
-                            category: {
-                                select: {
-                                    name: true,
-                                },
-                            },
-                        },
-                    },
+        const total = await prisma.inventory.count({
+            where,
+        });
+        const pagination = getPageDetails(total, requestedPage, limit);
+        const inventory = await prisma.inventory.findMany({
+            where,
+            include: {
+                product: {
+                    select: inventoryProductSelect,
                 },
-                orderBy,
-                skip,
-                take: limit,
-            }),
-        ]);
+            },
+            orderBy,
+            skip: pagination.skip,
+            take: limit,
+        });
         res.status(200).json({
             success: true,
             inventory,
             pagination: {
-                page,
-                limit,
-                total,
-                totalPages: Math.ceil(total / limit),
+                page: pagination.page,
+                limit: pagination.limit,
+                total: pagination.total,
+                totalPages: pagination.totalPages,
+                hasNextPage: pagination.hasNextPage,
+                hasPreviousPage: pagination.hasPreviousPage,
             },
         });
     }
     catch (error) {
-        handleError(res, error, "Unable to fetch inventory.");
+        next(error);
     }
 };
 /**
  * GET /api/admin/inventory/:productId
  */
-export const getAdminInventoryByProductId = async (req, res) => {
+export const getAdminInventoryByProductId = async (req, res, next) => {
     try {
-        const productId = getParam(req.params.productId);
-        if (!productId) {
-            throw new AdminInventoryError("Product ID is required.");
-        }
+        const productId = getParam(req.params.productId, "Product ID");
         const inventory = await prisma.inventory.findUnique({
             where: {
                 productId,
@@ -323,19 +378,16 @@ export const getAdminInventoryByProductId = async (req, res) => {
         });
     }
     catch (error) {
-        handleError(res, error, "Unable to fetch inventory details.");
+        next(error);
     }
 };
 /**
  * GET /api/admin/inventory/:productId/movements
  */
-export const getAdminInventoryMovements = async (req, res) => {
+export const getAdminInventoryMovements = async (req, res, next) => {
     try {
-        const productId = getParam(req.params.productId);
-        const { page, limit, skip } = getPagination(req);
-        if (!productId) {
-            throw new AdminInventoryError("Product ID is required.");
-        }
+        const productId = getParam(req.params.productId, "Product ID");
+        const { page: requestedPage, limit } = getPagination(req);
         const inventory = await prisma.inventory.findUnique({
             where: {
                 productId,
@@ -350,32 +402,38 @@ export const getAdminInventoryMovements = async (req, res) => {
         const where = {
             productId,
         };
-        const [total, movements] = await Promise.all([
-            prisma.stockMovement.count({
-                where,
-            }),
-            prisma.stockMovement.findMany({
-                where,
-                orderBy: {
+        const total = await prisma.stockMovement.count({
+            where,
+        });
+        const pagination = getPageDetails(total, requestedPage, limit);
+        const movements = await prisma.stockMovement.findMany({
+            where,
+            orderBy: [
+                {
                     createdAt: "desc",
                 },
-                skip,
-                take: limit,
-            }),
-        ]);
+                {
+                    id: "desc",
+                },
+            ],
+            skip: pagination.skip,
+            take: limit,
+        });
         res.status(200).json({
             success: true,
             movements,
             pagination: {
-                page,
-                limit,
-                total,
-                totalPages: Math.ceil(total / limit),
+                page: pagination.page,
+                limit: pagination.limit,
+                total: pagination.total,
+                totalPages: pagination.totalPages,
+                hasNextPage: pagination.hasNextPage,
+                hasPreviousPage: pagination.hasPreviousPage,
             },
         });
     }
     catch (error) {
-        handleError(res, error, "Unable to fetch stock movements.");
+        next(error);
     }
 };
 /**
@@ -388,13 +446,12 @@ export const getAdminInventoryMovements = async (req, res) => {
  *   "notes": "Additional stock received"
  * }
  */
-export const adjustInventory = async (req, res) => {
+export const adjustInventory = async (req, res, next) => {
     try {
-        const productId = getParam(req.params.productId);
-        const { type, quantity: rawQuantity, notes: rawNotes } = req.body;
-        if (!productId) {
-            throw new AdminInventoryError("Product ID is required.");
-        }
+        const productId = getParam(req.params.productId, "Product ID");
+        const type = req.body?.type;
+        const rawQuantity = req.body?.quantity;
+        const rawNotes = req.body?.notes;
         if (type !== StockMovementType.ADJUSTMENT_IN &&
             type !== StockMovementType.ADJUSTMENT_OUT) {
             throw new AdminInventoryError("Invalid stock adjustment type.");
@@ -463,7 +520,7 @@ export const adjustInventory = async (req, res) => {
         });
     }
     catch (error) {
-        handleError(res, error, "Unable to adjust inventory.");
+        next(error);
     }
 };
 /**
@@ -474,13 +531,10 @@ export const adjustInventory = async (req, res) => {
  *   "minStock": 15
  * }
  */
-export const updateInventoryMinStock = async (req, res) => {
+export const updateInventoryMinStock = async (req, res, next) => {
     try {
-        const productId = getParam(req.params.productId);
-        if (!productId) {
-            throw new AdminInventoryError("Product ID is required.");
-        }
-        const minStock = getDecimal(req.body.minStock, "Minimum stock", true);
+        const productId = getParam(req.params.productId, "Product ID");
+        const minStock = getDecimal(req.body?.minStock, "Minimum stock", true);
         const inventory = await prisma.inventory
             .update({
             where: {
@@ -504,6 +558,6 @@ export const updateInventoryMinStock = async (req, res) => {
         });
     }
     catch (error) {
-        handleError(res, error, "Unable to update minimum stock.");
+        next(error);
     }
 };
