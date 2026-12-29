@@ -1,3 +1,4 @@
+import { Prisma } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
 const SETTINGS_ID = "default";
 const ALLOWED_FIELDS = [
@@ -141,21 +142,8 @@ const validateSettingsBody = (body) => {
     }
     return data;
 };
-const getErrorResponse = (res, error, message) => {
-    console.error(`${message}:`, error);
-    if (error instanceof SettingsError) {
-        return res.status(error.statusCode).json({
-            success: false,
-            message: error.message,
-        });
-    }
-    return res.status(500).json({
-        success: false,
-        message,
-    });
-};
 // GET /api/admin/settings
-export const getAdminSettings = async (_req, res) => {
+export const getAdminSettings = async (_req, res, next) => {
     try {
         const settings = await prisma.storeSettings.upsert({
             where: {
@@ -172,32 +160,52 @@ export const getAdminSettings = async (_req, res) => {
         });
     }
     catch (error) {
-        return getErrorResponse(res, error, "Unable to load store settings.");
+        return next(error);
     }
 };
 // PATCH /api/admin/settings
-export const updateAdminSettings = async (req, res) => {
+export const updateAdminSettings = async (req, res, next) => {
     try {
         const data = validateSettingsBody(req.body);
-        const currentSettings = await prisma.storeSettings.upsert({
-            where: {
-                id: SETTINGS_ID,
-            },
-            update: {},
-            create: {
-                id: SETTINGS_ID,
-            },
-        });
-        const allowHomeDelivery = data.allowHomeDelivery ?? currentSettings.allowHomeDelivery;
-        const allowStorePickup = data.allowStorePickup ?? currentSettings.allowStorePickup;
-        if (!allowHomeDelivery && !allowStorePickup) {
-            throw new SettingsError("At least one fulfillment method must remain enabled.");
-        }
-        const settings = await prisma.storeSettings.update({
-            where: {
-                id: SETTINGS_ID,
-            },
-            data,
+        const settings = await prisma.$transaction(async (tx) => {
+            // Ensure the singleton settings row exists.
+            await tx.storeSettings.upsert({
+                where: {
+                    id: SETTINGS_ID,
+                },
+                update: {},
+                create: {
+                    id: SETTINGS_ID,
+                },
+            });
+            // Serialize settings updates to prevent concurrent fulfillment
+            // changes from bypassing the at-least-one-method constraint.
+            await tx.$queryRaw `
+          SELECT id
+          FROM "StoreSettings"
+          WHERE id = ${SETTINGS_ID}
+          FOR UPDATE
+        `;
+            const currentSettings = await tx.storeSettings.findUniqueOrThrow({
+                where: {
+                    id: SETTINGS_ID,
+                },
+            });
+            const allowHomeDelivery = data.allowHomeDelivery ?? currentSettings.allowHomeDelivery;
+            const allowStorePickup = data.allowStorePickup ?? currentSettings.allowStorePickup;
+            if (!allowHomeDelivery && !allowStorePickup) {
+                throw new SettingsError("At least one fulfillment method must remain enabled.");
+            }
+            return tx.storeSettings.update({
+                where: {
+                    id: SETTINGS_ID,
+                },
+                data,
+            });
+        }, {
+            isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+            maxWait: 5000,
+            timeout: 10000,
         });
         return res.status(200).json({
             success: true,
@@ -206,6 +214,12 @@ export const updateAdminSettings = async (req, res) => {
         });
     }
     catch (error) {
-        return getErrorResponse(res, error, "Unable to update store settings.");
+        if (error instanceof SettingsError) {
+            return res.status(error.statusCode).json({
+                success: false,
+                message: error.message,
+            });
+        }
+        return next(error);
     }
 };
