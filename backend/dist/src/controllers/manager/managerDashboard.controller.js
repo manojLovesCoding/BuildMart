@@ -1,8 +1,8 @@
-import { OrderStatus, UserRole, } from "../../../generated/prisma/client.js";
+import { OrderStatus, UserRole } from "../../../generated/prisma/client.js";
 import prisma from "../../config/prisma.js";
-export const getManagerDashboard = async (_req, res) => {
+export const getManagerDashboard = async (_req, res, next) => {
     try {
-        const [totalOrders, pendingOrders, totalCustomers, totalProducts, recentOrders, inventoryRecords,] = await Promise.all([
+        const [totalOrders, pendingOrders, totalCustomers, totalProducts, recentOrders, lowStockRecords,] = await Promise.all([
             prisma.order.count(),
             prisma.order.count({
                 where: {
@@ -29,9 +29,7 @@ export const getManagerDashboard = async (_req, res) => {
             }),
             prisma.order.findMany({
                 take: 5,
-                orderBy: {
-                    createdAt: "desc",
-                },
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                 select: {
                     id: true,
                     orderNumber: true,
@@ -46,9 +44,7 @@ export const getManagerDashboard = async (_req, res) => {
                         },
                     },
                     payments: {
-                        orderBy: {
-                            createdAt: "desc",
-                        },
+                        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                         take: 1,
                         select: {
                             method: true,
@@ -62,7 +58,12 @@ export const getManagerDashboard = async (_req, res) => {
                     product: {
                         isActive: true,
                     },
+                    quantity: {
+                        lte: prisma.inventory.fields.minStock,
+                    },
                 },
+                take: 5,
+                orderBy: [{ quantity: "asc" }, { productId: "asc" }],
                 select: {
                     quantity: true,
                     minStock: true,
@@ -77,11 +78,7 @@ export const getManagerDashboard = async (_req, res) => {
                 },
             }),
         ]);
-        const lowStockProducts = inventoryRecords
-            .filter((item) => Number(item.quantity) <= Number(item.minStock))
-            .sort((a, b) => Number(a.quantity) - Number(b.quantity))
-            .slice(0, 5)
-            .map((item) => ({
+        const lowStockProducts = lowStockRecords.map((item) => ({
             productId: item.product.id,
             name: item.product.name,
             sku: item.product.sku,
@@ -115,10 +112,6 @@ export const getManagerDashboard = async (_req, res) => {
         });
     }
     catch (error) {
-        console.error("Manager dashboard error:", error);
-        res.status(500).json({
-            success: false,
-            message: "Unable to load manager dashboard.",
-        });
+        next(error);
     }
 };
