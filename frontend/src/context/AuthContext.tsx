@@ -6,6 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -42,14 +43,19 @@ interface AuthContextType {
   refreshUser: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const AuthContext = createContext<AuthContextType | undefined>(
+  undefined,
+);
 
-export function AuthProvider({ children }: { children: ReactNode }) {
+export function AuthProvider({
+  children,
+}: {
+  children: ReactNode;
+}) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Check whether a user is already logged in
-  const refreshUser = useCallback(async () => {
+  const refreshUser = useCallback(async (): Promise<void> => {
     try {
       const response = await apiRequest<{
         success: boolean;
@@ -63,70 +69,92 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    let isMounted = true;
+
     const initializeAuth = async () => {
-      await refreshUser();
-      setLoading(false);
+      try {
+        await refreshUser();
+      } finally {
+        if (isMounted) {
+          setLoading(false);
+        }
+      }
     };
 
-    initializeAuth();
+    void initializeAuth();
+
+    return () => {
+      isMounted = false;
+    };
   }, [refreshUser]);
 
-  // Login
-  const login = async (
-    email: string,
-    password: string
-  ): Promise<User> => {
-    const response = await apiRequest<AuthResponse>("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    });
+  const login = useCallback(
+    async (
+      email: string,
+      password: string,
+    ): Promise<User> => {
+      const response = await apiRequest<AuthResponse>(
+        "/auth/login",
+        {
+          method: "POST",
+          body: JSON.stringify({ email, password }),
+        },
+      );
 
-    setUser(response.user);
-    return response.user;
-  };
+      setUser(response.user);
+      return response.user;
+    },
+    [],
+  );
 
-  // Register customer
-  const register = async (data: {
-    name: string;
-    email: string;
-    password: string;
-    phone?: string;
-  }): Promise<User> => {
-    const response = await apiRequest<AuthResponse>("/auth/register", {
-      method: "POST",
-      body: JSON.stringify(data),
-    });
+  const register = useCallback(
+    async (data: {
+      name: string;
+      email: string;
+      password: string;
+      phone?: string;
+    }): Promise<User> => {
+      const response = await apiRequest<AuthResponse>(
+        "/auth/register",
+        {
+          method: "POST",
+          body: JSON.stringify(data),
+        },
+      );
 
-    return response.user;
-  };
+      return response.user;
+    },
+    [],
+  );
 
-  // Logout
-  const logout = async (): Promise<void> => {
+  const logout = useCallback(async (): Promise<void> => {
     await apiRequest<{ success: boolean }>("/auth/logout", {
       method: "POST",
     });
 
     setUser(null);
-  };
+  }, []);
+
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      user,
+      loading,
+      login,
+      register,
+      logout,
+      refreshUser,
+    }),
+    [user, loading, login, register, logout, refreshUser],
+  );
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        loading,
-        login,
-        register,
-        logout,
-        refreshUser,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );
 }
 
-// Custom hook
-export function useAuth() {
+export function useAuth(): AuthContextType {
   const context = useContext(AuthContext);
 
   if (!context) {
