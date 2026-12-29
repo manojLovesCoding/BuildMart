@@ -11,6 +11,8 @@ class AdminOrderError extends Error {
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
+const MAX_PAGE = 100000;
+const MAX_SEARCH_LENGTH = 100;
 const ALLOWED_STATUS_TRANSITIONS = {
     [OrderStatus.PLACED]: [OrderStatus.CONFIRMED],
     [OrderStatus.CONFIRMED]: [OrderStatus.PROCESSING],
@@ -18,12 +20,18 @@ const ALLOWED_STATUS_TRANSITIONS = {
     [OrderStatus.SHIPPED]: [OrderStatus.DELIVERED],
     [OrderStatus.READY_FOR_PICKUP]: [OrderStatus.COLLECTED],
 };
-const parsePositiveInteger = (value, fallback) => {
-    if (typeof value !== "string" || !/^\d+$/.test(value)) {
+const parsePositiveInteger = (value, fallback, maximum) => {
+    if (value === undefined) {
         return fallback;
     }
+    if (typeof value !== "string" || !/^\d+$/.test(value)) {
+        return null;
+    }
     const parsed = Number(value);
-    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maximum) {
+        return null;
+    }
+    return parsed;
 };
 const isOrderStatus = (value) => {
     return (typeof value === "string" &&
@@ -104,19 +112,35 @@ const getOrderSearchFilter = (search) => {
  *
  * Get all customer orders with search, filtering and pagination.
  */
-export const getAdminOrders = async (req, res) => {
+export const getAdminOrders = async (req, res, next) => {
     try {
-        const page = parsePositiveInteger(req.query.page, DEFAULT_PAGE);
-        const requestedLimit = parsePositiveInteger(req.query.limit, DEFAULT_LIMIT);
-        const limit = Math.min(requestedLimit, MAX_LIMIT);
-        const skip = (page - 1) * limit;
-        const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
-        const status = typeof req.query.status === "string"
-            ? req.query.status.trim().toUpperCase()
-            : "";
+        const page = parsePositiveInteger(req.query.page, DEFAULT_PAGE, MAX_PAGE);
+        const limit = parsePositiveInteger(req.query.limit, DEFAULT_LIMIT, MAX_LIMIT);
+        if (page === null) {
+            throw new AdminOrderError("Invalid page number.");
+        }
+        if (limit === null) {
+            throw new AdminOrderError(`Limit must be between 1 and ${MAX_LIMIT}.`);
+        }
+        // Validate search input.
+        const searchValue = req.query.search;
+        if (searchValue !== undefined && typeof searchValue !== "string") {
+            throw new AdminOrderError("Invalid search parameter.");
+        }
+        const search = typeof searchValue === "string" ? searchValue.trim() : "";
+        if (search.length > MAX_SEARCH_LENGTH) {
+            throw new AdminOrderError(`Search cannot exceed ${MAX_SEARCH_LENGTH} characters.`);
+        }
+        // Validate status input.
+        const statusValue = req.query.status;
+        if (statusValue !== undefined && typeof statusValue !== "string") {
+            throw new AdminOrderError("Invalid order status.");
+        }
+        const status = typeof statusValue === "string" ? statusValue.trim().toUpperCase() : "";
         if (status && status !== "ALL" && !isOrderStatus(status)) {
             throw new AdminOrderError("Invalid order status.");
         }
+        // Build database filters.
         const where = {};
         if (status && status !== "ALL") {
             where.status = status;
@@ -124,58 +148,56 @@ export const getAdminOrders = async (req, res) => {
         if (search) {
             Object.assign(where, getOrderSearchFilter(search));
         }
-        const [orders, totalOrders] = await Promise.all([
-            prisma.order.findMany({
-                where,
-                skip,
-                take: limit,
-                orderBy: {
-                    createdAt: "desc",
-                },
-                include: {
-                    user: {
-                        select: {
-                            id: true,
-                            name: true,
-                            email: true,
-                            phone: true,
-                        },
-                    },
-                    payments: {
-                        orderBy: {
-                            createdAt: "desc",
-                        },
-                        select: {
-                            id: true,
-                            method: true,
-                            status: true,
-                            amount: true,
-                            gatewayPaymentId: true,
-                            gatewayRefundId: true,
-                            createdAt: true,
-                            updatedAt: true,
-                        },
-                    },
-                    _count: {
-                        select: {
-                            items: true,
-                        },
+        // Count matching records before pagination.
+        const totalOrders = await prisma.order.count({ where });
+        const totalPages = Math.max(1, Math.ceil(totalOrders / limit));
+        // Keep requested page within available pages.
+        const currentPage = Math.min(page, totalPages);
+        const skip = (currentPage - 1) * limit;
+        const orders = await prisma.order.findMany({
+            where,
+            skip,
+            take: limit,
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            include: {
+                user: {
+                    select: {
+                        id: true,
+                        name: true,
+                        email: true,
+                        phone: true,
                     },
                 },
-            }),
-            prisma.order.count({ where }),
-        ]);
-        const totalPages = Math.ceil(totalOrders / limit);
+                payments: {
+                    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                    select: {
+                        id: true,
+                        method: true,
+                        status: true,
+                        amount: true,
+                        gatewayPaymentId: true,
+                        gatewayRefundId: true,
+                        createdAt: true,
+                        updatedAt: true,
+                    },
+                },
+                _count: {
+                    select: {
+                        items: true,
+                    },
+                },
+            },
+        });
         res.status(200).json({
             success: true,
             orders,
             pagination: {
-                page,
+                page: currentPage,
                 limit,
                 totalOrders,
                 totalPages,
-                hasNextPage: page < totalPages,
-                hasPreviousPage: page > 1,
+                hasNextPage: currentPage < totalPages,
+                hasPreviousPage: currentPage > 1,
             },
         });
     }
@@ -187,11 +209,7 @@ export const getAdminOrders = async (req, res) => {
             });
             return;
         }
-        console.error("Get admin orders error:", error);
-        res.status(500).json({
-            success: false,
-            message: "Failed to retrieve orders.",
-        });
+        next(error);
     }
 };
 /**
