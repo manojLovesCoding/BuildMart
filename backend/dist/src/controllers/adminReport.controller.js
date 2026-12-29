@@ -7,6 +7,7 @@ const SUCCESSFUL_PAYMENT_STATUSES = [
 const VALID_ORDER_STATUSES = Object.values(OrderStatus);
 const VALID_FULFILLMENT_TYPES = Object.values(FulfillmentType);
 const MAX_DATE_RANGE_DAYS = 366;
+const REPORT_RECORD_LIMIT = 500;
 class ReportError extends Error {
     statusCode;
     constructor(message, statusCode = 400) {
@@ -15,25 +16,28 @@ class ReportError extends Error {
         this.statusCode = statusCode;
     }
 }
+const parseDate = (value, field) => {
+    if (typeof value !== "string" || !value.trim()) {
+        throw new ReportError(`${field} must use YYYY-MM-DD format.`);
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        throw new ReportError(`${field} must use YYYY-MM-DD format.`);
+    }
+    const date = new Date(`${value}T00:00:00.000Z`);
+    if (Number.isNaN(date.getTime()) ||
+        date.toISOString().slice(0, 10) !== value) {
+        throw new ReportError(`${field} is not a valid date.`);
+    }
+    return date;
+};
 const getDateRange = (req) => {
     const { startDate, endDate } = req.query;
     if ((startDate !== undefined && typeof startDate !== "string") ||
         (endDate !== undefined && typeof endDate !== "string")) {
         throw new ReportError("Invalid date parameters.");
     }
-    const parseDate = (value, field) => {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-            throw new ReportError(`${field} must use YYYY-MM-DD format.`);
-        }
-        const date = new Date(`${value}T00:00:00.000Z`);
-        if (Number.isNaN(date.getTime()) ||
-            date.toISOString().slice(0, 10) !== value) {
-            throw new ReportError(`${field} is not a valid date.`);
-        }
-        return date;
-    };
-    const start = startDate ? parseDate(startDate, "startDate") : undefined;
-    let end = endDate ? parseDate(endDate, "endDate") : undefined;
+    const start = startDate !== undefined ? parseDate(startDate, "startDate") : undefined;
+    let end = endDate !== undefined ? parseDate(endDate, "endDate") : undefined;
     if (start && end && start > end) {
         throw new ReportError("startDate cannot be after endDate.");
     }
@@ -60,18 +64,20 @@ const getDateWhere = (range) => ({
         }
         : {}),
 });
-const getErrorResponse = (res, error, label) => {
-    console.error(`${label}:`, error);
+const getDateRangeResponse = (range) => ({
+    startDate: range.startDate ?? null,
+    endDate: range.endDate ? new Date(range.endDate.getTime() - 1) : null,
+});
+const handleReportError = (res, error, next, label) => {
     if (error instanceof ReportError) {
-        return res.status(error.statusCode).json({
+        res.status(error.statusCode).json({
             success: false,
             message: error.message,
         });
+        return;
     }
-    return res.status(500).json({
-        success: false,
-        message: `Unable to load ${label.toLowerCase()}.`,
-    });
+    console.error(`${label}:`, error);
+    next(error);
 };
 const toNumber = (value) => Number(value ?? 0);
 const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
@@ -79,7 +85,7 @@ const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 // 1. REPORT OVERVIEW
 // GET /api/admin/reports/overview
 // -----------------------------------------------------------------------------
-export const getAdminReportOverview = async (req, res) => {
+export const getAdminReportOverview = async (req, res, next) => {
     try {
         const range = getDateRange(req);
         const createdAt = getDateWhere(range);
@@ -143,28 +149,25 @@ export const getAdminReportOverview = async (req, res) => {
                 newCustomers,
                 totalPurchases,
                 receivedPurchases,
-                revenue: toNumber(revenueResult._sum.amount),
-                receivedPurchaseAmount: toNumber(purchaseResult._sum.totalAmount),
-                dateRange: {
-                    startDate: range.startDate ?? null,
-                    endDate: range.endDate ? new Date(range.endDate.getTime() - 1) : null,
-                },
+                revenue: roundMoney(toNumber(revenueResult._sum.amount)),
+                receivedPurchaseAmount: roundMoney(toNumber(purchaseResult._sum.totalAmount)),
+                dateRange: getDateRangeResponse(range),
             },
         });
     }
     catch (error) {
-        return getErrorResponse(res, error, "Report overview");
+        handleReportError(res, error, next, "Report overview");
     }
 };
 // -----------------------------------------------------------------------------
 // 2. SALES REPORT
 // GET /api/admin/reports/sales
 // -----------------------------------------------------------------------------
-export const getAdminSalesReport = async (req, res) => {
+export const getAdminSalesReport = async (req, res, next) => {
     try {
         const range = getDateRange(req);
         const createdAt = getDateWhere(range);
-        const [payments, paymentBreakdown, orderTotals] = await Promise.all([
+        const [payments, paymentBreakdown, orderTotals, transactionCount, revenueResult,] = await Promise.all([
             prisma.payment.findMany({
                 where: {
                     status: {
@@ -173,21 +176,11 @@ export const getAdminSalesReport = async (req, res) => {
                     createdAt,
                 },
                 select: {
+                    id: true,
                     amount: true,
-                    method: true,
-                    status: true,
                     createdAt: true,
-                    order: {
-                        select: {
-                            orderNumber: true,
-                            status: true,
-                            fulfillmentType: true,
-                        },
-                    },
                 },
-                orderBy: {
-                    createdAt: "asc",
-                },
+                orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             }),
             prisma.payment.groupBy({
                 by: ["method"],
@@ -217,13 +210,30 @@ export const getAdminSalesReport = async (req, res) => {
                     deliveryCharge: true,
                 },
             }),
+            prisma.payment.count({
+                where: {
+                    status: {
+                        in: SUCCESSFUL_PAYMENT_STATUSES,
+                    },
+                    createdAt,
+                },
+            }),
+            prisma.payment.aggregate({
+                where: {
+                    status: {
+                        in: SUCCESSFUL_PAYMENT_STATUSES,
+                    },
+                    createdAt,
+                },
+                _sum: {
+                    amount: true,
+                },
+            }),
         ]);
         const dailySales = new Map();
-        let totalRevenue = 0;
         for (const payment of payments) {
             const date = payment.createdAt.toISOString().slice(0, 10);
             const amount = toNumber(payment.amount);
-            totalRevenue += amount;
             const current = dailySales.get(date) ?? {
                 revenue: 0,
                 transactions: 0,
@@ -232,21 +242,24 @@ export const getAdminSalesReport = async (req, res) => {
             current.transactions += 1;
             dailySales.set(date, current);
         }
+        const totalRevenue = roundMoney(toNumber(revenueResult._sum.amount));
         const paymentMethods = paymentBreakdown.map((item) => ({
             method: item.method,
             transactionCount: item._count._all,
-            revenue: toNumber(item._sum.amount),
+            revenue: roundMoney(toNumber(item._sum.amount)),
         }));
         return res.status(200).json({
             success: true,
             sales: {
-                totalRevenue: roundMoney(totalRevenue),
-                totalTransactions: payments.length,
-                averageTransactionValue: payments.length > 0 ? roundMoney(totalRevenue / payments.length) : 0,
+                totalRevenue,
+                totalTransactions: transactionCount,
+                averageTransactionValue: transactionCount > 0
+                    ? roundMoney(totalRevenue / transactionCount)
+                    : 0,
                 orderFinancials: {
-                    subtotal: toNumber(orderTotals._sum.subtotal),
-                    taxAmount: toNumber(orderTotals._sum.taxAmount),
-                    deliveryCharge: toNumber(orderTotals._sum.deliveryCharge),
+                    subtotal: roundMoney(toNumber(orderTotals._sum.subtotal)),
+                    taxAmount: roundMoney(toNumber(orderTotals._sum.taxAmount)),
+                    deliveryCharge: roundMoney(toNumber(orderTotals._sum.deliveryCharge)),
                 },
                 dailySales: Array.from(dailySales.entries()).map(([date, data]) => ({
                     date,
@@ -254,26 +267,23 @@ export const getAdminSalesReport = async (req, res) => {
                     transactions: data.transactions,
                 })),
                 paymentMethods,
-                dateRange: {
-                    startDate: range.startDate ?? null,
-                    endDate: range.endDate ? new Date(range.endDate.getTime() - 1) : null,
-                },
+                dateRange: getDateRangeResponse(range),
             },
         });
     }
     catch (error) {
-        return getErrorResponse(res, error, "Sales report");
+        handleReportError(res, error, next, "Sales report");
     }
 };
 // -----------------------------------------------------------------------------
 // 3. ORDERS REPORT
 // GET /api/admin/reports/orders
 // -----------------------------------------------------------------------------
-export const getAdminOrdersReport = async (req, res) => {
+export const getAdminOrdersReport = async (req, res, next) => {
     try {
         const range = getDateRange(req);
         const createdAt = getDateWhere(range);
-        const [orders, statusBreakdown, fulfillmentBreakdown] = await Promise.all([
+        const [orders, totalMatchingOrders, statusBreakdown, fulfillmentBreakdown] = await Promise.all([
             prisma.order.findMany({
                 where: { createdAt },
                 select: {
@@ -290,10 +300,11 @@ export const getAdminOrdersReport = async (req, res) => {
                         },
                     },
                 },
-                orderBy: {
-                    createdAt: "desc",
-                },
-                take: 500,
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                take: REPORT_RECORD_LIMIT,
+            }),
+            prisma.order.count({
+                where: { createdAt },
             }),
             prisma.order.groupBy({
                 by: ["status"],
@@ -316,10 +327,9 @@ export const getAdminOrdersReport = async (req, res) => {
         return res.status(200).json({
             success: true,
             orders: {
-                totalOrders: orders.length,
-                totalMatchingOrders: await prisma.order.count({
-                    where: { createdAt },
-                }),
+                totalOrders: totalMatchingOrders,
+                totalMatchingOrders,
+                returnedOrders: orders.length,
                 statusBreakdown: VALID_ORDER_STATUSES.map((status) => ({
                     status,
                     count: statusBreakdown.find((item) => item.status === status)?._count
@@ -330,7 +340,7 @@ export const getAdminOrdersReport = async (req, res) => {
                     return {
                         fulfillmentType: type,
                         count: item?._count._all ?? 0,
-                        totalAmount: toNumber(item?._sum.totalAmount),
+                        totalAmount: roundMoney(toNumber(item?._sum.totalAmount)),
                     };
                 }),
                 recentOrders: orders.map((order) => ({
@@ -343,22 +353,19 @@ export const getAdminOrdersReport = async (req, res) => {
                     totalAmount: toNumber(order.totalAmount),
                     createdAt: order.createdAt,
                 })),
-                dateRange: {
-                    startDate: range.startDate ?? null,
-                    endDate: range.endDate ? new Date(range.endDate.getTime() - 1) : null,
-                },
+                dateRange: getDateRangeResponse(range),
             },
         });
     }
     catch (error) {
-        return getErrorResponse(res, error, "Orders report");
+        handleReportError(res, error, next, "Orders report");
     }
 };
 // -----------------------------------------------------------------------------
 // 4. INVENTORY REPORT
 // GET /api/admin/reports/inventory
 // -----------------------------------------------------------------------------
-export const getAdminInventoryReport = async (_req, res) => {
+export const getAdminInventoryReport = async (_req, res, next) => {
     try {
         const inventory = await prisma.inventory.findMany({
             where: {
@@ -380,11 +387,16 @@ export const getAdminInventoryReport = async (_req, res) => {
                     },
                 },
             },
-            orderBy: {
-                product: {
-                    name: "asc",
+            orderBy: [
+                {
+                    product: {
+                        name: "asc",
+                    },
                 },
-            },
+                {
+                    productId: "asc",
+                },
+            ],
         });
         let totalQuantity = 0;
         let inventoryValue = 0;
@@ -442,18 +454,18 @@ export const getAdminInventoryReport = async (_req, res) => {
         });
     }
     catch (error) {
-        return getErrorResponse(res, error, "Inventory report");
+        handleReportError(res, error, next, "Inventory report");
     }
 };
 // -----------------------------------------------------------------------------
 // 5. PURCHASES REPORT
 // GET /api/admin/reports/purchases
 // -----------------------------------------------------------------------------
-export const getAdminPurchasesReport = async (req, res) => {
+export const getAdminPurchasesReport = async (req, res, next) => {
     try {
         const range = getDateRange(req);
         const createdAt = getDateWhere(range);
-        const [purchases, statusBreakdown, supplierBreakdown] = await Promise.all([
+        const [purchases, totalMatchingPurchases, statusBreakdown, supplierBreakdown,] = await Promise.all([
             prisma.purchase.findMany({
                 where: { createdAt },
                 select: {
@@ -474,10 +486,11 @@ export const getAdminPurchasesReport = async (req, res) => {
                         },
                     },
                 },
-                orderBy: {
-                    createdAt: "desc",
-                },
-                take: 500,
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                take: REPORT_RECORD_LIMIT,
+            }),
+            prisma.purchase.count({
+                where: { createdAt },
             }),
             prisma.purchase.groupBy({
                 by: ["status"],
@@ -504,30 +517,32 @@ export const getAdminPurchasesReport = async (req, res) => {
             }),
         ]);
         const supplierIds = supplierBreakdown.map((item) => item.supplierId);
-        const suppliers = await prisma.supplier.findMany({
-            where: {
-                id: {
-                    in: supplierIds,
+        const suppliers = supplierIds.length > 0
+            ? await prisma.supplier.findMany({
+                where: {
+                    id: {
+                        in: supplierIds,
+                    },
                 },
-            },
-            select: {
-                id: true,
-                name: true,
-            },
-        });
+                select: {
+                    id: true,
+                    name: true,
+                },
+            })
+            : [];
         const supplierMap = new Map(suppliers.map((supplier) => [supplier.id, supplier.name]));
         return res.status(200).json({
             success: true,
             purchases: {
-                totalPurchases: await prisma.purchase.count({
-                    where: { createdAt },
-                }),
+                totalPurchases: totalMatchingPurchases,
+                totalMatchingPurchases,
+                returnedPurchases: purchases.length,
                 statusBreakdown: Object.values(PurchaseStatus).map((status) => {
                     const item = statusBreakdown.find((entry) => entry.status === status);
                     return {
                         status,
                         count: item?._count._all ?? 0,
-                        totalAmount: toNumber(item?._sum.totalAmount),
+                        totalAmount: roundMoney(toNumber(item?._sum.totalAmount)),
                     };
                 }),
                 receivedPurchaseAmount: roundMoney(supplierBreakdown.reduce((total, item) => total + toNumber(item._sum.totalAmount), 0)),
@@ -535,7 +550,7 @@ export const getAdminPurchasesReport = async (req, res) => {
                     supplierId: item.supplierId,
                     supplierName: supplierMap.get(item.supplierId) ?? "Unknown",
                     purchaseCount: item._count._all,
-                    totalAmount: toNumber(item._sum.totalAmount),
+                    totalAmount: roundMoney(toNumber(item._sum.totalAmount)),
                 })),
                 recentPurchases: purchases.map((purchase) => ({
                     id: purchase.id,
@@ -547,22 +562,19 @@ export const getAdminPurchasesReport = async (req, res) => {
                     totalQuantity: roundMoney(purchase.items.reduce((total, item) => total + toNumber(item.quantity), 0)),
                     createdAt: purchase.createdAt,
                 })),
-                dateRange: {
-                    startDate: range.startDate ?? null,
-                    endDate: range.endDate ? new Date(range.endDate.getTime() - 1) : null,
-                },
+                dateRange: getDateRangeResponse(range),
             },
         });
     }
     catch (error) {
-        return getErrorResponse(res, error, "Purchases report");
+        handleReportError(res, error, next, "Purchases report");
     }
 };
 // -----------------------------------------------------------------------------
 // 6. CUSTOMERS REPORT
 // GET /api/admin/reports/customers
 // -----------------------------------------------------------------------------
-export const getAdminCustomersReport = async (req, res) => {
+export const getAdminCustomersReport = async (req, res, next) => {
     try {
         const range = getDateRange(req);
         const createdAt = getDateWhere(range);
@@ -587,7 +599,6 @@ export const getAdminCustomersReport = async (req, res) => {
                             },
                         },
                         select: {
-                            totalAmount: true,
                             payments: {
                                 where: {
                                     status: {
@@ -601,10 +612,8 @@ export const getAdminCustomersReport = async (req, res) => {
                         },
                     },
                 },
-                orderBy: {
-                    createdAt: "desc",
-                },
-                take: 500,
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                take: REPORT_RECORD_LIMIT,
             }),
             prisma.user.count({
                 where: customerWhere,
@@ -658,15 +667,13 @@ export const getAdminCustomersReport = async (req, res) => {
                 averageSpending: totalMatchingCustomers > 0
                     ? roundMoney(totalSpending / totalMatchingCustomers)
                     : 0,
+                returnedCustomers: customers.length,
                 records: customerRecords,
-                dateRange: {
-                    startDate: range.startDate ?? null,
-                    endDate: range.endDate ? new Date(range.endDate.getTime() - 1) : null,
-                },
+                dateRange: getDateRangeResponse(range),
             },
         });
     }
     catch (error) {
-        return getErrorResponse(res, error, "Customers report");
+        handleReportError(res, error, next, "Customers report");
     }
 };
