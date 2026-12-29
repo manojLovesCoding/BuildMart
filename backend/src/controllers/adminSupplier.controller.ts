@@ -1,4 +1,6 @@
+
 import type { NextFunction, Request, Response } from "express";
+import type { Prisma } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
 
 type SupplierStatus = "ALL" | "ACTIVE" | "INACTIVE";
@@ -62,7 +64,7 @@ function getQueryString(
 
 function getParam(value: unknown, fieldName: string): string {
   if (typeof value !== "string" || !value.trim()) {
-    throw new SupplierError(`Invalid ${fieldName}.`, 400);
+    throw new SupplierError(`Invalid ${fieldName}.`);
   }
 
   return value.trim();
@@ -91,16 +93,14 @@ function getPagination(query: Request["query"]) {
   };
 
   const page = parseInteger(query.page, "Page", DEFAULT_PAGE, MAX_PAGE);
-
   const limit = parseInteger(query.limit, "Limit", DEFAULT_LIMIT, MAX_LIMIT);
-
   const skip = (page - 1) * limit;
 
   if (!Number.isSafeInteger(skip)) {
     throw new SupplierError("Invalid pagination range.");
   }
 
-  return { page, limit, skip };
+  return { page, limit };
 }
 
 function getPageDetails(requestedPage: number, limit: number, total: number) {
@@ -183,58 +183,44 @@ async function validateUniqueSupplierFields(
   gstNumber: string | null | undefined,
   excludeId?: string,
 ): Promise<void> {
-  const conditions = [];
+  const baseWhere = excludeId ? { id: { not: excludeId } } : {};
 
-  if (email) {
-    conditions.push({
-      email: {
-        equals: email,
-        mode: "insensitive" as const,
-      },
-    });
-  }
+  const [existingEmail, existingGstNumber] = await Promise.all([
+    email
+      ? prisma.supplier.findFirst({
+          where: {
+            ...baseWhere,
+            email: {
+              equals: email,
+              mode: "insensitive",
+            },
+          },
+          select: { id: true },
+        })
+      : Promise.resolve(null),
 
-  if (gstNumber) {
-    conditions.push({
-      gstNumber: {
-        equals: gstNumber,
-        mode: "insensitive" as const,
-      },
-    });
-  }
+    gstNumber
+      ? prisma.supplier.findFirst({
+          where: {
+            ...baseWhere,
+            gstNumber: {
+              equals: gstNumber,
+              mode: "insensitive",
+            },
+          },
+          select: { id: true },
+        })
+      : Promise.resolve(null),
+  ]);
 
-  if (conditions.length === 0) return;
-
-  const existingSuppliers = await prisma.supplier.findMany({
-    where: {
-      ...(excludeId ? { id: { not: excludeId } } : {}),
-      OR: conditions,
-    },
-    select: {
-      email: true,
-      gstNumber: true,
-    },
-  });
-
-  if (
-    email &&
-    existingSuppliers.some(
-      (supplier) => supplier.email?.toLowerCase() === email.toLowerCase(),
-    )
-  ) {
+  if (existingEmail) {
     throw new SupplierError(
       "A supplier with this email address already exists.",
       409,
     );
   }
 
-  if (
-    gstNumber &&
-    existingSuppliers.some(
-      (supplier) =>
-        supplier.gstNumber?.toUpperCase() === gstNumber.toUpperCase(),
-    )
-  ) {
+  if (existingGstNumber) {
     throw new SupplierError(
       "A supplier with this GST number already exists.",
       409,
@@ -255,8 +241,32 @@ function handleSupplierError(
     return;
   }
 
+  if (isRecord(error) && error.code === "P2002") {
+    res.status(409).json({
+      success: false,
+      message: "A supplier with these details already exists.",
+    });
+    return;
+  }
+
   next(error);
 }
+
+const supplierListSelect = {
+  id: true,
+  name: true,
+  phone: true,
+  email: true,
+  address: true,
+  gstNumber: true,
+  isActive: true,
+  createdAt: true,
+  _count: {
+    select: {
+      purchases: true,
+    },
+  },
+} satisfies Prisma.SupplierSelect;
 
 /**
  * GET /api/admin/suppliers
@@ -298,32 +308,32 @@ export const getAdminSuppliers = async (
 
     const { page: requestedPage, limit } = getPagination(req.query);
 
-    const where = {
+    const where: Prisma.SupplierWhereInput = {
       ...(search
         ? {
             OR: [
               {
                 name: {
                   contains: search,
-                  mode: "insensitive" as const,
+                  mode: "insensitive",
                 },
               },
               {
                 email: {
                   contains: search,
-                  mode: "insensitive" as const,
+                  mode: "insensitive",
                 },
               },
               {
                 phone: {
                   contains: search,
-                  mode: "insensitive" as const,
+                  mode: "insensitive",
                 },
               },
               {
                 gstNumber: {
                   contains: search,
-                  mode: "insensitive" as const,
+                  mode: "insensitive",
                 },
               },
             ],
@@ -336,41 +346,35 @@ export const getAdminSuppliers = async (
           : {}),
     };
 
-    const orderBy =
+    const orderBy: Prisma.SupplierOrderByWithRelationInput[] =
       sort === "NAME_ASC"
         ? [
-            { name: "asc" as const },
-            { createdAt: "desc" as const },
-            { id: "asc" as const },
+            { name: "asc" },
+            { createdAt: "desc" },
+            { id: "asc" },
           ]
         : sort === "NAME_DESC"
           ? [
-              { name: "desc" as const },
-              { createdAt: "desc" as const },
-              { id: "asc" as const },
+              { name: "desc" },
+              { createdAt: "desc" },
+              { id: "asc" },
             ]
           : sort === "OLDEST"
-            ? [{ createdAt: "asc" as const }, { id: "asc" as const }]
+            ? [{ createdAt: "asc" }, { id: "asc" }]
             : sort === "PURCHASE_COUNT"
               ? [
-                  { purchases: { _count: "desc" as const } },
-                  { name: "asc" as const },
-                  { id: "asc" as const },
+                  { purchases: { _count: "desc" } },
+                  { name: "asc" },
+                  { id: "asc" },
                 ]
-              : [{ createdAt: "desc" as const }, { id: "desc" as const }];
+              : [{ createdAt: "desc" }, { id: "desc" }];
 
     const total = await prisma.supplier.count({ where });
     const pagination = getPageDetails(requestedPage, limit, total);
 
     const suppliers = await prisma.supplier.findMany({
       where,
-      include: {
-        _count: {
-          select: {
-            purchases: true,
-          },
-        },
-      },
+      select: supplierListSelect,
       orderBy,
       skip: (pagination.page - 1) * limit,
       take: limit,
@@ -403,7 +407,15 @@ export const getAdminSupplierById = async (
 
     const supplier = await prisma.supplier.findUnique({
       where: { id },
-      include: {
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        email: true,
+        address: true,
+        gstNumber: true,
+        isActive: true,
+        createdAt: true,
         _count: {
           select: {
             purchases: true,
@@ -456,7 +468,6 @@ export const createAdminSupplier = async (
     const body = getBody(req.body);
 
     const name = typeof body.name === "string" ? body.name.trim() : "";
-
     const phone = typeof body.phone === "string" ? body.phone.trim() : "";
 
     if (!name) {
@@ -470,15 +481,12 @@ export const createAdminSupplier = async (
     validatePhone(phone);
 
     const emailValue = parseOptionalText(body.email, "Email", 254);
-
     const email = emailValue ? normalizeEmail(emailValue) : null;
 
     validateEmail(email);
 
     const address = parseOptionalText(body.address, "Address", 1000);
-
     const gstValue = parseOptionalText(body.gstNumber, "GST number", 15);
-
     const gstNumber = gstValue ? normalizeGstNumber(gstValue) : null;
 
     validateGstNumber(gstNumber);
@@ -525,6 +533,11 @@ export const updateAdminSupplier = async (
 
     const existingSupplier = await prisma.supplier.findUnique({
       where: { id },
+      select: {
+        id: true,
+        email: true,
+        gstNumber: true,
+      },
     });
 
     if (!existingSupplier) {
@@ -534,13 +547,7 @@ export const updateAdminSupplier = async (
       });
     }
 
-    const data: {
-      name?: string;
-      phone?: string;
-      email?: string | null;
-      address?: string | null;
-      gstNumber?: string | null;
-    } = {};
+    const data: Prisma.SupplierUpdateInput = {};
 
     if (body.name !== undefined) {
       if (typeof body.name !== "string" || !body.name.trim()) {
@@ -561,16 +568,17 @@ export const updateAdminSupplier = async (
         throw new SupplierError("Phone number must be a string.");
       }
 
-      data.phone = body.phone.trim();
-      validatePhone(data.phone);
+      const phone = body.phone.trim();
+      validatePhone(phone);
+      data.phone = phone;
     }
 
     if (body.email !== undefined) {
       const emailValue = parseOptionalText(body.email, "Email", 254);
+      const email = emailValue ? normalizeEmail(emailValue) : null;
 
-      data.email = emailValue ? normalizeEmail(emailValue) : null;
-
-      validateEmail(data.email);
+      validateEmail(email);
+      data.email = email;
     }
 
     if (body.address !== undefined) {
@@ -579,10 +587,10 @@ export const updateAdminSupplier = async (
 
     if (body.gstNumber !== undefined) {
       const gstValue = parseOptionalText(body.gstNumber, "GST number", 15);
+      const gstNumber = gstValue ? normalizeGstNumber(gstValue) : null;
 
-      data.gstNumber = gstValue ? normalizeGstNumber(gstValue) : null;
-
-      validateGstNumber(data.gstNumber);
+      validateGstNumber(gstNumber);
+      data.gstNumber = gstNumber;
     }
 
     if (Object.keys(data).length === 0) {
@@ -591,13 +599,25 @@ export const updateAdminSupplier = async (
       );
     }
 
-    await validateUniqueSupplierFields(
-      data.email !== undefined ? data.email : existingSupplier.email,
-      data.gstNumber !== undefined
-        ? data.gstNumber
-        : existingSupplier.gstNumber,
-      id,
-    );
+    const emailForValidation =
+  body.email !== undefined
+    ? typeof data.email === "string" || data.email === null
+      ? data.email
+      : existingSupplier.email
+    : existingSupplier.email;
+
+const gstNumberForValidation =
+  body.gstNumber !== undefined
+    ? typeof data.gstNumber === "string" || data.gstNumber === null
+      ? data.gstNumber
+      : existingSupplier.gstNumber
+    : existingSupplier.gstNumber;
+
+await validateUniqueSupplierFields(
+  emailForValidation,
+  gstNumberForValidation,
+  id,
+);
 
     const supplier = await prisma.supplier.update({
       where: { id },
