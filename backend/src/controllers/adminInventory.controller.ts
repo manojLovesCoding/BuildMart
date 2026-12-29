@@ -24,9 +24,7 @@ const getQueryString = (
   fieldName: string,
   fallback = "",
 ): string => {
-  if (value === undefined) {
-    return fallback;
-  }
+  if (value === undefined) return fallback;
 
   if (typeof value !== "string") {
     throw new AdminInventoryError(`Invalid ${fieldName} parameter.`);
@@ -48,7 +46,6 @@ const getPagination = (req: Request) => {
   const rawLimit = getQueryString(req.query.limit, "limit");
 
   const page = rawPage === "" ? DEFAULT_PAGE : Number(rawPage);
-
   const limit = rawLimit === "" ? DEFAULT_LIMIT : Number(rawLimit);
 
   if (
@@ -73,10 +70,7 @@ const getPagination = (req: Request) => {
     );
   }
 
-  return {
-    page,
-    limit,
-  };
+  return { page, limit };
 };
 
 const getPageDetails = (
@@ -172,6 +166,17 @@ const inventoryProductSelect = {
     },
   },
 } satisfies Prisma.ProductSelect;
+
+const getPaginationResponse = (
+  pagination: ReturnType<typeof getPageDetails>,
+) => ({
+  page: pagination.page,
+  limit: pagination.limit,
+  total: pagination.total,
+  totalPages: pagination.totalPages,
+  hasNextPage: pagination.hasNextPage,
+  hasPreviousPage: pagination.hasPreviousPage,
+});
 
 /**
  * GET /api/admin/inventory/summary
@@ -284,28 +289,24 @@ export const getAdminInventory = async (
 
     const orderBy = getInventoryOrderBy(sort);
 
-    // LOW_STOCK requires a column-to-column comparison.
-    // Count and paginate in PostgreSQL instead of loading every matching ID.
+    // Column-to-column comparison is performed directly in PostgreSQL.
     if (stockStatus === "LOW_STOCK") {
-      const [countRows] = await Promise.all([
-        prisma.$queryRaw<Array<{ count: bigint }>>`
-          SELECT COUNT(*) AS count
-          FROM "Inventory" i
-          INNER JOIN "Product" p
-            ON p."id" = i."productId"
-          WHERE p."isActive" = true
-            AND i."quantity" > 0
-            AND i."quantity" <= i."minStock"
-            AND (
-              ${search} = ''
-              OR p."name" ILIKE ${`%${search}%`}
-              OR p."sku" ILIKE ${`%${search}%`}
-            )
-        `,
-      ]);
+      const countRows = await prisma.$queryRaw<Array<{ count: bigint }>>`
+        SELECT COUNT(*) AS count
+        FROM "Inventory" i
+        INNER JOIN "Product" p
+          ON p."id" = i."productId"
+        WHERE p."isActive" = true
+          AND i."quantity" > 0
+          AND i."quantity" <= i."minStock"
+          AND (
+            ${search} = ''
+            OR p."name" ILIKE ${`%${search}%`}
+            OR p."sku" ILIKE ${`%${search}%`}
+          )
+      `;
 
       const total = Number(countRows[0]?.count ?? 0);
-
       const pagination = getPageDetails(total, requestedPage, limit);
 
       const matchingRows = await prisma.$queryRaw<Array<{ id: string }>>`
@@ -330,7 +331,10 @@ export const getAdminInventory = async (
             THEN i."quantity" END ASC NULLS LAST,
           CASE WHEN ${sort} = 'QUANTITY_DESC'
             THEN i."quantity" END DESC NULLS LAST,
-          i."id" ASC
+          CASE WHEN ${sort} IN ('NAME_DESC', 'QUANTITY_DESC')
+            THEN i."id" END DESC,
+          CASE WHEN ${sort} IN ('NAME_ASC', 'QUANTITY_ASC')
+            THEN i."id" END ASC
         LIMIT ${limit}
         OFFSET ${pagination.skip}
       `;
@@ -352,7 +356,7 @@ export const getAdminInventory = async (
           })
         : [];
 
-      // findMany does not guarantee the order of IDs supplied in an IN clause.
+      // Preserve the exact order returned by the paginated SQL query.
       const inventoryById = new Map(
         inventoryRows.map((item) => [item.id, item]),
       );
@@ -364,14 +368,7 @@ export const getAdminInventory = async (
       res.status(200).json({
         success: true,
         inventory,
-        pagination: {
-          page: pagination.page,
-          limit: pagination.limit,
-          total: pagination.total,
-          totalPages: pagination.totalPages,
-          hasNextPage: pagination.hasNextPage,
-          hasPreviousPage: pagination.hasPreviousPage,
-        },
+        pagination: getPaginationResponse(pagination),
       });
 
       return;
@@ -413,9 +410,7 @@ export const getAdminInventory = async (
       };
     }
 
-    const total = await prisma.inventory.count({
-      where,
-    });
+    const total = await prisma.inventory.count({ where });
 
     const pagination = getPageDetails(total, requestedPage, limit);
 
@@ -434,14 +429,7 @@ export const getAdminInventory = async (
     res.status(200).json({
       success: true,
       inventory,
-      pagination: {
-        page: pagination.page,
-        limit: pagination.limit,
-        total: pagination.total,
-        totalPages: pagination.totalPages,
-        hasNextPage: pagination.hasNextPage,
-        hasPreviousPage: pagination.hasPreviousPage,
-      },
+      pagination: getPaginationResponse(pagination),
     });
   } catch (error) {
     next(error);
@@ -473,9 +461,11 @@ export const getAdminInventoryByProductId = async (
               },
             },
             images: {
-              orderBy: {
-                isPrimary: "desc",
-              },
+              orderBy: [
+                { isPrimary: "desc" },
+                { createdAt: "asc" },
+                { id: "asc" },
+              ],
             },
           },
         },
@@ -524,9 +514,7 @@ export const getAdminInventoryMovements = async (
       productId,
     };
 
-    const total = await prisma.stockMovement.count({
-      where,
-    });
+    const total = await prisma.stockMovement.count({ where });
 
     const pagination = getPageDetails(total, requestedPage, limit);
 
@@ -547,14 +535,7 @@ export const getAdminInventoryMovements = async (
     res.status(200).json({
       success: true,
       movements,
-      pagination: {
-        page: pagination.page,
-        limit: pagination.limit,
-        total: pagination.total,
-        totalPages: pagination.totalPages,
-        hasNextPage: pagination.hasNextPage,
-        hasPreviousPage: pagination.hasPreviousPage,
-      },
+      pagination: getPaginationResponse(pagination),
     });
   } catch (error) {
     next(error);
@@ -563,13 +544,6 @@ export const getAdminInventoryMovements = async (
 
 /**
  * PATCH /api/admin/inventory/:productId/adjust
- *
- * Body:
- * {
- *   "type": "ADJUSTMENT_IN" | "ADJUSTMENT_OUT",
- *   "quantity": 10,
- *   "notes": "Additional stock received"
- * }
  */
 export const adjustInventory = async (
   req: Request,
@@ -606,7 +580,8 @@ export const adjustInventory = async (
 
     const inventory = await prisma.$transaction(
       async (tx) => {
-        // Serialize stock adjustments and other stock mutations.
+        // Serialize concurrent stock adjustments and other row-locking
+        // stock mutations for this product.
         const lockedRows = await tx.$queryRaw<Array<{ productId: string }>>`
           SELECT "productId"
           FROM "Inventory"
@@ -683,11 +658,6 @@ export const adjustInventory = async (
 
 /**
  * PATCH /api/admin/inventory/:productId/min-stock
- *
- * Body:
- * {
- *   "minStock": 15
- * }
  */
 export const updateInventoryMinStock = async (
   req: Request,
