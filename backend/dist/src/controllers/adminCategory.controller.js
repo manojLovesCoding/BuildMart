@@ -7,6 +7,7 @@ const MAX_LIMIT = 100;
 const MAX_SEARCH_LENGTH = 100;
 const MAX_CATEGORY_NAME_LENGTH = 100;
 const MAX_SLUG_LENGTH = 100;
+const MAX_CATEGORY_ID_LENGTH = 100;
 class CategoryError extends Error {
     statusCode;
     constructor(message, statusCode = 400) {
@@ -16,16 +17,18 @@ class CategoryError extends Error {
     }
 }
 function getQueryString(value, fieldName) {
-    if (value === undefined)
+    if (value === undefined) {
         return "";
+    }
     if (typeof value !== "string") {
         throw new CategoryError(`${fieldName} must be a single string value.`);
     }
     return value.trim();
 }
 function parsePositiveInteger(value, defaultValue, fieldName, maximum) {
-    if (value === undefined)
+    if (value === undefined) {
         return defaultValue;
+    }
     if (typeof value !== "string" || !/^\d+$/.test(value.trim())) {
         throw new CategoryError(`${fieldName} must be a positive integer.`);
     }
@@ -42,8 +45,10 @@ function getRequestBody(body) {
     return body;
 }
 function getCategoryId(value) {
-    if (typeof value !== "string" || !value.trim() || value.length > 100) {
-        throw new CategoryError("Invalid category ID.", 400);
+    if (typeof value !== "string" ||
+        !value.trim() ||
+        value.trim().length > MAX_CATEGORY_ID_LENGTH) {
+        throw new CategoryError("Invalid category ID.");
     }
     return value.trim();
 }
@@ -86,10 +91,12 @@ async function generateUniqueSlug(value, excludeId) {
     }
 }
 function parseOptionalText(value, fieldName, maxLength) {
-    if (value === undefined)
+    if (value === undefined) {
         return undefined;
-    if (value === null)
+    }
+    if (value === null) {
         return null;
+    }
     if (typeof value !== "string") {
         throw new CategoryError(`${fieldName} must be a string.`);
     }
@@ -100,12 +107,13 @@ function parseOptionalText(value, fieldName, maxLength) {
     return trimmed || null;
 }
 function validateImageUrl(value) {
-    if (!value)
+    if (!value) {
         return;
+    }
     try {
         const url = new URL(value);
         if (!["http:", "https:"].includes(url.protocol)) {
-            throw new Error();
+            throw new Error("Invalid protocol.");
         }
     }
     catch {
@@ -119,8 +127,25 @@ function getCategoryStatus(value) {
     }
     return status;
 }
+function handleCategoryError(res, error, next) {
+    if (error instanceof CategoryError) {
+        return res.status(error.statusCode).json({
+            success: false,
+            message: error.message,
+        });
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002") {
+        return res.status(409).json({
+            success: false,
+            message: "A category with this slug already exists.",
+        });
+    }
+    return next(error);
+}
 /**
  * GET /api/admin/categories
+ *
  * List categories with search, status filters, and pagination.
  */
 export const getAdminCategories = async (req, res, next) => {
@@ -188,17 +213,12 @@ export const getAdminCategories = async (req, res, next) => {
         });
     }
     catch (error) {
-        if (error instanceof CategoryError) {
-            return res.status(error.statusCode).json({
-                success: false,
-                message: error.message,
-            });
-        }
-        return next(error);
+        return handleCategoryError(res, error, next);
     }
 };
 /**
  * GET /api/admin/categories/:id
+ *
  * Get category details.
  */
 export const getAdminCategoryById = async (req, res, next) => {
@@ -227,10 +247,7 @@ export const getAdminCategoryById = async (req, res, next) => {
             },
         });
         if (!category) {
-            return res.status(404).json({
-                success: false,
-                message: "Category not found.",
-            });
+            throw new CategoryError("Category not found.", 404);
         }
         return res.status(200).json({
             success: true,
@@ -238,26 +255,21 @@ export const getAdminCategoryById = async (req, res, next) => {
         });
     }
     catch (error) {
-        if (error instanceof CategoryError) {
-            return res.status(error.statusCode).json({
-                success: false,
-                message: error.message,
-            });
-        }
-        return next(error);
+        return handleCategoryError(res, error, next);
     }
 };
 /**
  * POST /api/admin/categories
+ *
  * Create a category.
  */
 export const createAdminCategory = async (req, res, next) => {
     try {
         const body = getRequestBody(req.body);
-        const name = typeof body.name === "string" ? body.name.trim() : "";
-        if (!name) {
+        if (typeof body.name !== "string" || !body.name.trim()) {
             throw new CategoryError("Category name is required.");
         }
+        const name = body.name.trim();
         if (name.length > MAX_CATEGORY_NAME_LENGTH) {
             throw new CategoryError(`Category name cannot exceed ${MAX_CATEGORY_NAME_LENGTH} characters.`);
         }
@@ -269,13 +281,13 @@ export const createAdminCategory = async (req, res, next) => {
         const requestedSlug = typeof body.slug === "string" && body.slug.trim()
             ? body.slug.trim()
             : name;
-        const slug = await generateUniqueSlug(requestedSlug);
         const description = parseOptionalText(body.description, "Description", 1000);
         const image = parseOptionalText(body.image, "Image URL", 2048);
         validateImageUrl(image);
         if (body.isActive !== undefined && typeof body.isActive !== "boolean") {
             throw new CategoryError("isActive must be a boolean.");
         }
+        const slug = await generateUniqueSlug(requestedSlug);
         const category = await prisma.category.create({
             data: {
                 name,
@@ -292,17 +304,12 @@ export const createAdminCategory = async (req, res, next) => {
         });
     }
     catch (error) {
-        if (error instanceof CategoryError) {
-            return res.status(error.statusCode).json({
-                success: false,
-                message: error.message,
-            });
-        }
-        return next(error);
+        return handleCategoryError(res, error, next);
     }
 };
 /**
  * PATCH /api/admin/categories/:id
+ *
  * Update category details.
  */
 export const updateAdminCategory = async (req, res, next) => {
@@ -311,12 +318,13 @@ export const updateAdminCategory = async (req, res, next) => {
         const body = getRequestBody(req.body);
         const existingCategory = await prisma.category.findUnique({
             where: { id },
+            select: {
+                id: true,
+                name: true,
+            },
         });
         if (!existingCategory) {
-            return res.status(404).json({
-                success: false,
-                message: "Category not found.",
-            });
+            throw new CategoryError("Category not found.", 404);
         }
         const data = {};
         if (body.name !== undefined) {
@@ -337,7 +345,9 @@ export const updateAdminCategory = async (req, res, next) => {
         if (body.slug !== undefined || body.name !== undefined) {
             const requestedSlug = typeof body.slug === "string" && body.slug.trim()
                 ? body.slug.trim()
-                : (data.name ?? existingCategory.name);
+                : typeof body.name === "string"
+                    ? body.name.trim()
+                    : existingCategory.name;
             data.slug = await generateUniqueSlug(requestedSlug, id);
         }
         if (body.description !== undefined) {
@@ -362,17 +372,12 @@ export const updateAdminCategory = async (req, res, next) => {
         });
     }
     catch (error) {
-        if (error instanceof CategoryError) {
-            return res.status(error.statusCode).json({
-                success: false,
-                message: error.message,
-            });
-        }
-        return next(error);
+        return handleCategoryError(res, error, next);
     }
 };
 /**
  * PATCH /api/admin/categories/:id/status
+ *
  * Activate or deactivate a category.
  *
  * Deactivation is blocked while active products belong to the category.
@@ -413,6 +418,8 @@ export const updateAdminCategoryStatus = async (req, res, next) => {
             });
         }, {
             isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+            maxWait: 5000,
+            timeout: 10000,
         });
         return res.status(200).json({
             success: true,
@@ -423,12 +430,6 @@ export const updateAdminCategoryStatus = async (req, res, next) => {
         });
     }
     catch (error) {
-        if (error instanceof CategoryError) {
-            return res.status(error.statusCode).json({
-                success: false,
-                message: error.message,
-            });
-        }
-        return next(error);
+        return handleCategoryError(res, error, next);
     }
 };
