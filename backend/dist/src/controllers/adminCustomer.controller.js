@@ -1,51 +1,44 @@
 import { Prisma } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
-function getQueryString(value) {
-    return typeof value === "string" ? value.trim() : "";
+class AdminCustomerError extends Error {
+    statusCode;
+    constructor(message, statusCode = 400) {
+        super(message);
+        this.name = "AdminCustomerError";
+        this.statusCode = statusCode;
+    }
+}
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 10;
+const MAX_PAGE = 100000;
+const MAX_LIMIT = 100;
+const MAX_SEARCH_LENGTH = 100;
+function getQueryString(value, fieldName) {
+    if (value === undefined) {
+        return "";
+    }
+    if (typeof value !== "string") {
+        throw new AdminCustomerError(`Invalid ${fieldName} parameter.`);
+    }
+    return value.trim();
 }
 function getPagination(req) {
-    const parsePositiveInteger = (value, defaultValue) => {
+    const parsePositiveInteger = (value, defaultValue, maximum, fieldName) => {
         if (value === undefined) {
             return defaultValue;
         }
-        // Handle query parsers that return arrays.
-        const rawValue = Array.isArray(value) ? value[0] : value;
-        if (typeof rawValue !== "string" && typeof rawValue !== "number") {
-            throw new Error("Page and limit must be positive integers.");
+        if (typeof value !== "string" || !/^\d+$/.test(value)) {
+            throw new AdminCustomerError(`${fieldName} must be a positive whole number.`);
         }
-        const normalized = String(rawValue).trim();
-        if (!/^\d+$/.test(normalized)) {
-            throw new Error("Page and limit must be positive integers.");
-        }
-        const parsed = Number(normalized);
-        if (!Number.isSafeInteger(parsed) || parsed < 1) {
-            throw new Error("Page and limit must be positive integers.");
+        const parsed = Number(value);
+        if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maximum) {
+            throw new AdminCustomerError(`${fieldName} must be between 1 and ${maximum}.`);
         }
         return parsed;
     };
-    const page = parsePositiveInteger(req.query.page, 1);
-    const requestedLimit = parsePositiveInteger(req.query.limit, 10);
-    const limit = Math.min(requestedLimit, 100);
-    return {
-        page,
-        limit,
-        skip: (page - 1) * limit,
-    };
-}
-function handleError(res, error, fallbackMessage) {
-    if (error instanceof Error) {
-        if (error.message === "Page and limit must be positive integers.") {
-            return res.status(400).json({
-                success: false,
-                message: error.message,
-            });
-        }
-    }
-    console.error(fallbackMessage, error);
-    return res.status(500).json({
-        success: false,
-        message: fallbackMessage,
-    });
+    const page = parsePositiveInteger(req.query.page, DEFAULT_PAGE, MAX_PAGE, "Page");
+    const limit = parsePositiveInteger(req.query.limit, DEFAULT_LIMIT, MAX_LIMIT, "Limit");
+    return { page, limit };
 }
 /**
  * GET /api/admin/customers
@@ -57,26 +50,23 @@ function handleError(res, error, fallbackMessage) {
  * page
  * limit
  */
-export const getAdminCustomers = async (req, res) => {
+export const getAdminCustomers = async (req, res, next) => {
     try {
-        const search = getQueryString(req.query.search);
-        const statusValue = getQueryString(req.query.status).toUpperCase();
-        const sortValue = getQueryString(req.query.sort).toUpperCase();
+        const search = getQueryString(req.query.search, "search");
+        if (search.length > MAX_SEARCH_LENGTH) {
+            throw new AdminCustomerError(`Search cannot exceed ${MAX_SEARCH_LENGTH} characters.`);
+        }
+        const statusValue = getQueryString(req.query.status, "status").toUpperCase();
+        const sortValue = getQueryString(req.query.sort, "sort").toUpperCase();
         const status = statusValue === "" ? "ALL" : statusValue;
         const sort = sortValue === "" ? "NEWEST" : sortValue;
         if (!["ALL", "ACTIVE", "INACTIVE"].includes(status)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid customer status filter.",
-            });
+            throw new AdminCustomerError("Invalid customer status filter.");
         }
         if (!["NEWEST", "OLDEST", "NAME_ASC", "NAME_DESC", "ORDER_COUNT"].includes(sort)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid customer sort option.",
-            });
+            throw new AdminCustomerError("Invalid customer sort option.");
         }
-        const { page, limit, skip } = getPagination(req);
+        const { page, limit } = getPagination(req);
         const where = {
             role: "CUSTOMER",
             ...(search
@@ -109,39 +99,43 @@ export const getAdminCustomers = async (req, res) => {
                     ? { isActive: false }
                     : {}),
         };
-        const orderBy = sort === "OLDEST"
-            ? { createdAt: "asc" }
-            : sort === "NAME_ASC"
-                ? { name: "asc" }
-                : sort === "NAME_DESC"
-                    ? { name: "desc" }
-                    : sort === "ORDER_COUNT"
-                        ? { orders: { _count: "desc" } }
-                        : { createdAt: "desc" };
-        const [customers, total] = await Promise.all([
-            prisma.user.findMany({
-                where,
-                select: {
-                    id: true,
-                    name: true,
-                    email: true,
-                    phone: true,
-                    isActive: true,
-                    createdAt: true,
-                    _count: {
-                        select: {
-                            orders: true,
-                            addresses: true,
-                        },
+        const orderBy = [
+            ...(sort === "OLDEST"
+                ? [{ createdAt: "asc" }]
+                : sort === "NAME_ASC"
+                    ? [{ name: "asc" }]
+                    : sort === "NAME_DESC"
+                        ? [{ name: "desc" }]
+                        : sort === "ORDER_COUNT"
+                            ? [{ orders: { _count: "desc" } }]
+                            : [{ createdAt: "desc" }]),
+            { id: "desc" },
+        ];
+        const total = await prisma.user.count({ where });
+        const totalPages = Math.max(1, Math.ceil(total / limit));
+        const currentPage = Math.min(page, totalPages);
+        const skip = (currentPage - 1) * limit;
+        const customers = await prisma.user.findMany({
+            where,
+            select: {
+                id: true,
+                name: true,
+                email: true,
+                phone: true,
+                isActive: true,
+                createdAt: true,
+                _count: {
+                    select: {
+                        orders: true,
+                        addresses: true,
                     },
                 },
-                orderBy,
-                skip,
-                take: limit,
-            }),
-            prisma.user.count({ where }),
-        ]);
-        // Calculate spending only for the customers on the current page.
+            },
+            orderBy,
+            skip,
+            take: limit,
+        });
+        // Calculate spending only for customers on the current page.
         const customerIds = customers.map((customer) => customer.id);
         const spendingRows = customerIds.length > 0
             ? await prisma.$queryRaw `
@@ -164,23 +158,30 @@ export const getAdminCustomers = async (req, res) => {
             totalSpent: spendingMap.get(customer.id) ?? "0",
             _count: undefined,
         }));
-        return res.status(200).json({
+        res.status(200).json({
             success: true,
             customers: formattedCustomers,
             pagination: {
-                currentPage: page,
-                page,
+                currentPage,
+                page: currentPage,
                 limit,
                 totalCustomers: total,
                 total,
-                totalPages: Math.ceil(total / limit),
-                hasNextPage: page < Math.ceil(total / limit),
-                hasPreviousPage: page > 1,
+                totalPages,
+                hasNextPage: currentPage < totalPages,
+                hasPreviousPage: currentPage > 1,
             },
         });
     }
     catch (error) {
-        return handleError(res, error, "Failed to fetch customers.");
+        if (error instanceof AdminCustomerError) {
+            res.status(error.statusCode).json({
+                success: false,
+                message: error.message,
+            });
+            return;
+        }
+        next(error);
     }
 };
 /**
@@ -189,14 +190,11 @@ export const getAdminCustomers = async (req, res) => {
  * Get customer profile, addresses, order summary,
  * spending summary, and recent orders.
  */
-export const getAdminCustomerById = async (req, res) => {
+export const getAdminCustomerById = async (req, res, next) => {
     try {
-        const id = String(req.params.id ?? "");
+        const id = typeof req.params.id === "string" ? req.params.id.trim() : "";
         if (!id) {
-            return res.status(400).json({
-                success: false,
-                message: "Customer ID is required.",
-            });
+            throw new AdminCustomerError("Customer ID is required.");
         }
         const customer = await prisma.user.findFirst({
             where: {
@@ -224,10 +222,7 @@ export const getAdminCustomerById = async (req, res) => {
             },
         });
         if (!customer) {
-            return res.status(404).json({
-                success: false,
-                message: "Customer not found.",
-            });
+            throw new AdminCustomerError("Customer not found.", 404);
         }
         const [paymentSummary, recentOrders] = await Promise.all([
             prisma.payment.aggregate({
@@ -262,13 +257,11 @@ export const getAdminCustomerById = async (req, res) => {
                         },
                     },
                 },
-                orderBy: {
-                    createdAt: "desc",
-                },
+                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
                 take: 5,
             }),
         ]);
-        return res.status(200).json({
+        res.status(200).json({
             success: true,
             customer: {
                 ...customer,
@@ -280,11 +273,14 @@ export const getAdminCustomerById = async (req, res) => {
         });
     }
     catch (error) {
-        console.error("Get admin customer error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to fetch customer details.",
-        });
+        if (error instanceof AdminCustomerError) {
+            res.status(error.statusCode).json({
+                success: false,
+                message: error.message,
+            });
+            return;
+        }
+        next(error);
     }
 };
 /**
@@ -292,16 +288,13 @@ export const getAdminCustomerById = async (req, res) => {
  *
  * Get paginated order history for a customer.
  */
-export const getAdminCustomerOrders = async (req, res) => {
+export const getAdminCustomerOrders = async (req, res, next) => {
     try {
-        const id = String(req.params.id ?? "");
+        const id = typeof req.params.id === "string" ? req.params.id.trim() : "";
         if (!id) {
-            return res.status(400).json({
-                success: false,
-                message: "Customer ID is required.",
-            });
+            throw new AdminCustomerError("Customer ID is required.");
         }
-        const { page, limit, skip } = getPagination(req);
+        const { page, limit } = getPagination(req);
         const customer = await prisma.user.findFirst({
             where: {
                 id,
@@ -314,68 +307,71 @@ export const getAdminCustomerOrders = async (req, res) => {
             },
         });
         if (!customer) {
-            return res.status(404).json({
-                success: false,
-                message: "Customer not found.",
-            });
+            throw new AdminCustomerError("Customer not found.", 404);
         }
         const where = {
             userId: id,
         };
-        const [orders, total] = await Promise.all([
-            prisma.order.findMany({
-                where,
-                include: {
-                    items: {
-                        select: {
-                            id: true,
-                            productName: true,
-                            sku: true,
-                            unit: true,
-                            quantity: true,
-                            width: true,
-                            height: true,
-                            totalPrice: true,
-                        },
-                    },
-                    payments: {
-                        select: {
-                            id: true,
-                            method: true,
-                            status: true,
-                            amount: true,
-                            transactionId: true,
-                            gatewayPaymentId: true,
-                            gatewayRefundId: true,
-                        },
+        const total = await prisma.order.count({ where });
+        const totalPages = Math.max(1, Math.ceil(total / limit));
+        const currentPage = Math.min(page, totalPages);
+        const skip = (currentPage - 1) * limit;
+        const orders = await prisma.order.findMany({
+            where,
+            include: {
+                items: {
+                    select: {
+                        id: true,
+                        productName: true,
+                        sku: true,
+                        unit: true,
+                        quantity: true,
+                        width: true,
+                        height: true,
+                        totalPrice: true,
                     },
                 },
-                orderBy: {
-                    createdAt: "desc",
+                payments: {
+                    select: {
+                        id: true,
+                        method: true,
+                        status: true,
+                        amount: true,
+                        transactionId: true,
+                        gatewayPaymentId: true,
+                        gatewayRefundId: true,
+                    },
                 },
-                skip,
-                take: limit,
-            }),
-            prisma.order.count({ where }),
-        ]);
-        return res.status(200).json({
+            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            skip,
+            take: limit,
+        });
+        res.status(200).json({
             success: true,
             customer,
             orders,
             pagination: {
-                currentPage: page,
-                page,
+                currentPage,
+                page: currentPage,
                 limit,
                 totalOrders: total,
                 total,
-                totalPages: Math.ceil(total / limit),
-                hasNextPage: page < Math.ceil(total / limit),
-                hasPreviousPage: page > 1,
+                totalPages,
+                hasNextPage: currentPage < totalPages,
+                hasPreviousPage: currentPage > 1,
             },
         });
     }
     catch (error) {
-        return handleError(res, error, "Failed to fetch customer orders.");
+        if (error instanceof AdminCustomerError) {
+            res.status(error.statusCode).json({
+                success: false,
+                message: error.message,
+            });
+            return;
+        }
+        next(error);
     }
 };
 /**
@@ -389,27 +385,18 @@ export const getAdminCustomerOrders = async (req, res) => {
  * Only CUSTOMER accounts can be updated.
  * Admin accounts cannot be modified through this endpoint.
  */
-export const updateAdminCustomerStatus = async (req, res) => {
+export const updateAdminCustomerStatus = async (req, res, next) => {
     try {
-        const id = String(req.params.id ?? "");
+        const id = typeof req.params.id === "string" ? req.params.id.trim() : "";
         const { isActive } = req.body;
         if (!id) {
-            return res.status(400).json({
-                success: false,
-                message: "Customer ID is required.",
-            });
+            throw new AdminCustomerError("Customer ID is required.");
         }
         if (typeof isActive !== "boolean") {
-            return res.status(400).json({
-                success: false,
-                message: "isActive must be a boolean.",
-            });
+            throw new AdminCustomerError("isActive must be a boolean.");
         }
         if (!isActive && req.user?.id === id) {
-            return res.status(403).json({
-                success: false,
-                message: "You cannot deactivate your own account.",
-            });
+            throw new AdminCustomerError("You cannot deactivate your own account.", 403);
         }
         const existingCustomer = await prisma.user.findFirst({
             where: {
@@ -422,10 +409,7 @@ export const updateAdminCustomerStatus = async (req, res) => {
             },
         });
         if (!existingCustomer) {
-            return res.status(404).json({
-                success: false,
-                message: "Customer not found.",
-            });
+            throw new AdminCustomerError("Customer not found.", 404);
         }
         const customer = await prisma.user.update({
             where: {
@@ -444,7 +428,7 @@ export const updateAdminCustomerStatus = async (req, res) => {
                 updatedAt: true,
             },
         });
-        return res.status(200).json({
+        res.status(200).json({
             success: true,
             message: isActive
                 ? "Customer activated successfully."
@@ -453,10 +437,13 @@ export const updateAdminCustomerStatus = async (req, res) => {
         });
     }
     catch (error) {
-        console.error("Update admin customer status error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to update customer status.",
-        });
+        if (error instanceof AdminCustomerError) {
+            res.status(error.statusCode).json({
+                success: false,
+                message: error.message,
+            });
+            return;
+        }
+        next(error);
     }
 };
