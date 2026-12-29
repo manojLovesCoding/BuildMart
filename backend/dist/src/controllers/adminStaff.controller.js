@@ -1,8 +1,10 @@
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { UserRole } from "../../generated/prisma/client.js";
+import { Prisma, UserRole } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
 const staffRoles = [UserRole.MANAGER, UserRole.EMPLOYEE];
+const MAX_PAGE = 100000;
+const MAX_LIMIT = 100;
 const getStaffId = (req) => {
     const id = req.params.id;
     return typeof id === "string" && id.trim() ? id.trim() : null;
@@ -16,7 +18,7 @@ const phoneSchema = z.preprocess((value) => {
 const createStaffSchema = z
     .object({
     name: z.string().trim().min(2).max(100),
-    email: z.string().trim().email().toLowerCase(),
+    email: z.string().trim().email().max(255).toLowerCase(),
     password: z.string().min(8).max(72),
     phone: phoneSchema,
     role: z.enum(["MANAGER", "EMPLOYEE"]),
@@ -25,34 +27,30 @@ const createStaffSchema = z
 const updateStaffSchema = z
     .object({
     name: z.string().trim().min(2).max(100).optional(),
-    email: z.string().trim().email().toLowerCase().optional(),
+    email: z.string().trim().email().max(255).toLowerCase().optional(),
     password: z.string().min(8).max(72).optional(),
     phone: phoneSchema,
     role: z.enum(["MANAGER", "EMPLOYEE"]).optional(),
 })
     .strict()
     .refine((data) => Object.keys(data).length > 0, "At least one field must be provided");
-const listStaffSchema = z.object({
+const listStaffSchema = z
+    .object({
     search: z.string().trim().max(100).optional(),
     role: z.enum(["ALL", "MANAGER", "EMPLOYEE"]).default("ALL"),
     status: z.enum(["ALL", "ACTIVE", "INACTIVE"]).default("ALL"),
     sort: z
         .enum(["NEWEST", "OLDEST", "NAME_ASC", "NAME_DESC", "ROLE_ASC"])
         .default("NEWEST"),
-    page: z.coerce.number().int().min(1).default(1),
-    limit: z.coerce.number().int().min(1).max(100).default(10),
-});
+    page: z.coerce.number().int().min(1).max(MAX_PAGE).default(1),
+    limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(10),
+})
+    .strict();
 const statusSchema = z
     .object({
     isActive: z.boolean(),
 })
     .strict();
-const isUniqueConstraintError = (error) => {
-    return (typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "P2002");
-};
 const staffSelect = {
     id: true,
     name: true,
@@ -63,16 +61,19 @@ const staffSelect = {
     createdAt: true,
     updatedAt: true,
 };
+const isUniqueConstraintError = (error) => error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2002";
+const getValidationResponse = (res, message, error) => res.status(400).json({
+    success: false,
+    message,
+    errors: error.flatten().fieldErrors,
+});
 // GET /api/admin/staff
-export const getAdminStaff = async (req, res) => {
+export const getAdminStaff = async (req, res, next) => {
     try {
         const validation = listStaffSchema.safeParse(req.query);
         if (!validation.success) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid staff filters",
-                errors: validation.error.flatten().fieldErrors,
-            });
+            return getValidationResponse(res, "Invalid staff filters.", validation.error);
         }
         const { search, role, status, sort, page, limit } = validation.data;
         const where = {
@@ -91,14 +92,14 @@ export const getAdminStaff = async (req, res) => {
                 : {}),
         };
         const orderBy = sort === "OLDEST"
-            ? { createdAt: "asc" }
+            ? [{ createdAt: "asc" }, { id: "asc" }]
             : sort === "NAME_ASC"
-                ? { name: "asc" }
+                ? [{ name: "asc" }, { id: "asc" }]
                 : sort === "NAME_DESC"
-                    ? { name: "desc" }
+                    ? [{ name: "desc" }, { id: "desc" }]
                     : sort === "ROLE_ASC"
-                        ? [{ role: "asc" }, { name: "asc" }]
-                        : { createdAt: "desc" };
+                        ? [{ role: "asc" }, { name: "asc" }, { id: "asc" }]
+                        : [{ createdAt: "desc" }, { id: "desc" }];
         const [staff, total] = await Promise.all([
             prisma.user.findMany({
                 where,
@@ -109,6 +110,7 @@ export const getAdminStaff = async (req, res) => {
             }),
             prisma.user.count({ where }),
         ]);
+        const totalPages = Math.ceil(total / limit);
         return res.status(200).json({
             success: true,
             staff,
@@ -116,20 +118,18 @@ export const getAdminStaff = async (req, res) => {
                 total,
                 page,
                 limit,
-                totalPages: Math.ceil(total / limit),
+                totalPages,
+                hasNextPage: page < totalPages,
+                hasPreviousPage: page > 1 && totalPages > 0,
             },
         });
     }
     catch (error) {
-        console.error("Get admin staff error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Unable to fetch staff members.",
-        });
+        return next(error);
     }
 };
 // GET /api/admin/staff/:id
-export const getAdminStaffById = async (req, res) => {
+export const getAdminStaffById = async (req, res, next) => {
     try {
         const staffId = getStaffId(req);
         if (!staffId) {
@@ -157,23 +157,15 @@ export const getAdminStaffById = async (req, res) => {
         });
     }
     catch (error) {
-        console.error("Get admin staff details error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Unable to fetch staff details.",
-        });
+        return next(error);
     }
 };
 // POST /api/admin/staff
-export const createAdminStaff = async (req, res) => {
+export const createAdminStaff = async (req, res, next) => {
     try {
         const validation = createStaffSchema.safeParse(req.body);
         if (!validation.success) {
-            return res.status(400).json({
-                success: false,
-                message: "Validation failed",
-                errors: validation.error.flatten().fieldErrors,
-            });
+            return getValidationResponse(res, "Validation failed.", validation.error);
         }
         const { name, email, password, phone, role } = validation.data;
         const existingUser = await prisma.user.findUnique({
@@ -211,15 +203,11 @@ export const createAdminStaff = async (req, res) => {
                 message: "An account with this email already exists.",
             });
         }
-        console.error("Create admin staff error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Unable to create staff member.",
-        });
+        return next(error);
     }
 };
 // PATCH /api/admin/staff/:id
-export const updateAdminStaff = async (req, res) => {
+export const updateAdminStaff = async (req, res, next) => {
     try {
         const staffId = getStaffId(req);
         if (!staffId) {
@@ -230,11 +218,7 @@ export const updateAdminStaff = async (req, res) => {
         }
         const validation = updateStaffSchema.safeParse(req.body);
         if (!validation.success) {
-            return res.status(400).json({
-                success: false,
-                message: "Validation failed",
-                errors: validation.error.flatten().fieldErrors,
-            });
+            return getValidationResponse(res, "Validation failed.", validation.error);
         }
         const { password, ...otherFields } = validation.data;
         const data = {
@@ -254,10 +238,19 @@ export const updateAdminStaff = async (req, res) => {
                 message: "Staff member not found.",
             });
         }
-        const staff = await prisma.user.findUnique({
-            where: { id: staffId },
+        const staff = await prisma.user.findFirst({
+            where: {
+                id: staffId,
+                role: { in: [...staffRoles] },
+            },
             select: staffSelect,
         });
+        if (!staff) {
+            return res.status(404).json({
+                success: false,
+                message: "Staff member not found.",
+            });
+        }
         return res.status(200).json({
             success: true,
             message: "Staff member updated successfully.",
@@ -271,15 +264,11 @@ export const updateAdminStaff = async (req, res) => {
                 message: "An account with this email already exists.",
             });
         }
-        console.error("Update admin staff error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Unable to update staff member.",
-        });
+        return next(error);
     }
 };
 // PATCH /api/admin/staff/:id/status
-export const updateAdminStaffStatus = async (req, res) => {
+export const updateAdminStaffStatus = async (req, res, next) => {
     try {
         const staffId = getStaffId(req);
         if (!staffId) {
@@ -290,41 +279,55 @@ export const updateAdminStaffStatus = async (req, res) => {
         }
         const validation = statusSchema.safeParse(req.body);
         if (!validation.success) {
-            return res.status(400).json({
-                success: false,
-                message: "A valid isActive value is required.",
-                errors: validation.error.flatten().fieldErrors,
+            return getValidationResponse(res, "A valid isActive value is required.", validation.error);
+        }
+        const result = await prisma.user.updateMany({
+            where: {
+                id: staffId,
+                role: { in: [...staffRoles] },
+                isActive: { not: validation.data.isActive },
+            },
+            data: {
+                isActive: validation.data.isActive,
+            },
+        });
+        if (result.count === 0) {
+            const existingStaff = await prisma.user.findFirst({
+                where: {
+                    id: staffId,
+                    role: { in: [...staffRoles] },
+                },
+                select: {
+                    id: true,
+                    isActive: true,
+                },
+            });
+            if (!existingStaff) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Staff member not found.",
+                });
+            }
+            return res.status(200).json({
+                success: true,
+                message: existingStaff.isActive
+                    ? "Staff member is already active."
+                    : "Staff member is already inactive.",
             });
         }
-        const existingStaff = await prisma.user.findFirst({
+        const staff = await prisma.user.findFirst({
             where: {
                 id: staffId,
                 role: { in: [...staffRoles] },
             },
-            select: {
-                id: true,
-                isActive: true,
-            },
+            select: staffSelect,
         });
-        if (!existingStaff) {
+        if (!staff) {
             return res.status(404).json({
                 success: false,
                 message: "Staff member not found.",
             });
         }
-        if (existingStaff.isActive === validation.data.isActive) {
-            return res.status(200).json({
-                success: true,
-                message: validation.data.isActive
-                    ? "Staff member is already active."
-                    : "Staff member is already inactive.",
-            });
-        }
-        const staff = await prisma.user.update({
-            where: { id: staffId },
-            data: { isActive: validation.data.isActive },
-            select: staffSelect,
-        });
         return res.status(200).json({
             success: true,
             message: staff.isActive
@@ -334,10 +337,6 @@ export const updateAdminStaffStatus = async (req, res) => {
         });
     }
     catch (error) {
-        console.error("Update staff status error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Unable to update staff status.",
-        });
+        return next(error);
     }
 };
