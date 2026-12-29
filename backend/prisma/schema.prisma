@@ -101,7 +101,7 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([role])
+  @@index([role, isActive])
 }
 
 model Address {
@@ -170,6 +170,13 @@ model Product {
 
   @@index([categoryId])
   @@index([name])
+  @@index([isActive, createdAt(sort: Desc), id(sort: Asc)])
+  @@index([isActive, price, id])
+  @@index([isActive, name, id])
+  // PostgreSQL trigram indexes for partial text searches.
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "Product_name_trgm_idx")
+  @@index([sku(ops: raw("gin_trgm_ops"))], type: Gin, map: "Product_sku_trgm_idx")
+  @@index([brand(ops: raw("gin_trgm_ops"))], type: Gin, map: "Product_brand_trgm_idx")
 }
 
 model ProductImage {
@@ -182,7 +189,7 @@ model ProductImage {
   product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
 
-  @@index([productId])
+  @@index([productId, isPrimary(sort: Desc), createdAt(sort: Asc)])
 }
 
 model Inventory {
@@ -209,6 +216,7 @@ model StockMovement {
   createdAt DateTime @default(now())
 
   @@index([productId, createdAt])
+  @@index([reference, type, productId])
 }
 
 model Cart {
@@ -277,7 +285,8 @@ model Order {
   updatedAt DateTime @updatedAt
 
   @@index([userId, createdAt])
-  @@index([status])
+  @@index([createdAt, id])
+  @@index([status, createdAt, id])
 }
 
 model OrderItem {
@@ -326,8 +335,11 @@ model Payment {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([orderId])
   @@index([transactionId])
+  @@index([orderId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([status, createdAt])
+  @@index([gatewayPaymentId])
+  @@index([gatewayOrderId])
 }
 
 model Supplier {
@@ -360,7 +372,8 @@ model Purchase {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([supplierId])
+  @@index([status, createdAt, id])
+  @@index([supplierId, createdAt])
 }
 
 model PurchaseItem {
