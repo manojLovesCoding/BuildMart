@@ -1,4 +1,3 @@
-
 import { env } from "../config/env.js";
 import prisma from "../config/prisma.js";
 
@@ -10,6 +9,8 @@ export type RefundResult = {
 type RazorpayRefundResponse = {
   id?: string;
   payment_id?: string;
+  amount?: number;
+  currency?: string;
   status?: "processed" | "pending" | "failed";
   error?: {
     description?: string;
@@ -20,8 +21,8 @@ type RazorpayRefundResponse = {
  * Requests a full Razorpay refund.
  *
  * The idempotency key is derived from the BuildMart payment ID.
- * Therefore, cancellation and late-payment handling use the same
- * key for the same payment, including when requests are retried.
+ * Cancellation and late-payment handling therefore use the same
+ * key and request body when retrying the same refund.
  */
 export const requestRazorpayRefund = async (
   paymentId: string,
@@ -50,7 +51,10 @@ export const requestRazorpayRefund = async (
     throw new Error("Only online payments can be refunded through Razorpay.");
   }
 
-  if (payment.gatewayPaymentId && payment.gatewayPaymentId !== gatewayPaymentId) {
+  if (
+    payment.gatewayPaymentId &&
+    payment.gatewayPaymentId !== gatewayPaymentId
+  ) {
     throw new Error("Gateway payment ID does not match the recorded payment.");
   }
 
@@ -61,7 +65,11 @@ export const requestRazorpayRefund = async (
     };
   }
 
-  // A previously saved refund is already being processed or completed.
+  if (payment.status !== "PAID" && payment.status !== "REFUND_PENDING") {
+    throw new Error("Only captured payments can be refunded.");
+  }
+
+  // A previously saved refund is already being processed.
   if (payment.gatewayRefundId) {
     return {
       refundId: payment.gatewayRefundId,
@@ -70,7 +78,7 @@ export const requestRazorpayRefund = async (
   }
 
   const keyId = env.RAZORPAY_KEY_ID;
-const keySecret = env.RAZORPAY_KEY_SECRET;
+  const keySecret = env.RAZORPAY_KEY_SECRET;
 
   if (!keyId || !keySecret) {
     throw new Error("Razorpay credentials are not configured.");
@@ -83,16 +91,21 @@ const keySecret = env.RAZORPAY_KEY_SECRET;
   }
 
   // One stable key per BuildMart payment.
-  // All retries for this payment must use the same key and request body.
+  // Never generate a different key for a retry of this refund.
   const idempotencyKey = `buildmart-refund-${payment.id}`;
 
-  // Record the captured payment and pending refund before calling Razorpay.
+  if (!/^[A-Za-z0-9_-]{10,}$/.test(idempotencyKey)) {
+    throw new Error("Invalid Razorpay refund idempotency key.");
+  }
+
+  // Record the pending refund before contacting Razorpay.
   await prisma.payment.updateMany({
     where: {
       id: payment.id,
       status: {
-        not: "REFUNDED",
+        in: ["PAID", "REFUND_PENDING"],
       },
+      OR: [{ gatewayPaymentId: null }, { gatewayPaymentId }],
     },
     data: {
       status: "REFUND_PENDING",
@@ -112,6 +125,10 @@ const keySecret = env.RAZORPAY_KEY_SECRET;
     throw new Error("Payment record could not be reloaded.");
   }
 
+  if (latestPayment.gatewayPaymentId !== gatewayPaymentId) {
+    throw new Error("Gateway payment ID does not match the recorded payment.");
+  }
+
   if (latestPayment.status === "REFUNDED") {
     return {
       refundId: latestPayment.gatewayRefundId,
@@ -124,6 +141,10 @@ const keySecret = env.RAZORPAY_KEY_SECRET;
       refundId: latestPayment.gatewayRefundId,
       status: "REFUND_PENDING",
     };
+  }
+
+  if (latestPayment.status !== "REFUND_PENDING") {
+    throw new Error("Payment is not eligible for refund processing.");
   }
 
   const auth = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
@@ -151,30 +172,54 @@ const keySecret = env.RAZORPAY_KEY_SECRET;
     },
   );
 
-  const result = (await response.json().catch(() => null)) as
-    | RazorpayRefundResponse
-    | null;
+  const result = (await response
+    .json()
+    .catch(() => null)) as RazorpayRefundResponse | null;
 
   if (!response.ok || !result?.id) {
-    const description =
-      result?.error?.description || "Razorpay refund request failed.";
+    throw new Error(
+      result?.error?.description || "Razorpay refund request failed.",
+    );
+  }
 
-    throw new Error(description);
+  // Validate the returned refund against the requested operation.
+  if (
+    result.payment_id !== gatewayPaymentId ||
+    result.amount !== amount ||
+    result.currency !== "INR"
+  ) {
+    throw new Error(
+      "Razorpay returned refund details that do not match the requested refund.",
+    );
   }
 
   if (
-    result.payment_id &&
-    result.payment_id !== gatewayPaymentId
+    result.status !== "processed" &&
+    result.status !== "pending" &&
+    result.status !== "failed"
   ) {
-    throw new Error("Razorpay returned a refund for a different payment.");
+    throw new Error("Razorpay returned an unknown refund status.");
+  }
+
+  if (result.status === "failed") {
+    throw new Error(
+      "Razorpay reported that the refund failed. Reconciliation is required.",
+    );
   }
 
   const refundStatus =
     result.status === "processed" ? "REFUNDED" : "REFUND_PENDING";
 
-  await prisma.payment.update({
+  /*
+   * Never allow a concurrent pending response to downgrade
+   * a refund that another request has already marked REFUNDED.
+   */
+  await prisma.payment.updateMany({
     where: {
       id: payment.id,
+      status: {
+        not: "REFUNDED",
+      },
     },
     data: {
       gatewayPaymentId,
@@ -184,8 +229,30 @@ const keySecret = env.RAZORPAY_KEY_SECRET;
     },
   });
 
+  // Return the final database state, not just this request's response.
+  const finalPayment = await prisma.payment.findUnique({
+    where: {
+      id: payment.id,
+    },
+    select: {
+      status: true,
+      gatewayRefundId: true,
+    },
+  });
+
+  if (!finalPayment) {
+    throw new Error("Payment record could not be reloaded.");
+  }
+
+  if (
+    finalPayment.status !== "REFUNDED" &&
+    finalPayment.status !== "REFUND_PENDING"
+  ) {
+    throw new Error("Unexpected payment status after refund processing.");
+  }
+
   return {
-    refundId: result.id,
-    status: refundStatus,
+    refundId: finalPayment.gatewayRefundId,
+    status: finalPayment.status === "REFUNDED" ? "REFUNDED" : "REFUND_PENDING",
   };
 };

@@ -117,8 +117,7 @@ export const processCapturedPayment = async (paymentId, gatewayPaymentId) => {
          * capture notification. The capture must be reconciled against
          * the actual gateway payment.
          */
-        if (payment.status !== "PENDING" &&
-            payment.status !== "FAILED") {
+        if (payment.status !== "PENDING" && payment.status !== "FAILED") {
             throw new PaymentProcessingError("This payment is no longer eligible for capture processing.", 409);
         }
         if (payment.gatewayPaymentId &&
@@ -131,9 +130,7 @@ export const processCapturedPayment = async (paymentId, gatewayPaymentId) => {
             if (!item.productId) {
                 throw new PaymentProcessingError(`Product information is missing for ${item.productName}.`, 409);
             }
-            const quantity = item.area !== null
-                ? Number(item.area)
-                : Number(item.quantity);
+            const quantity = item.area !== null ? Number(item.area) : Number(item.quantity);
             if (!Number.isFinite(quantity) || quantity <= 0) {
                 throw new PaymentProcessingError(`Invalid stock quantity for ${item.productName}.`, 400);
             }
@@ -244,19 +241,25 @@ export const processCapturedPayment = async (paymentId, gatewayPaymentId) => {
                 transactionId: gatewayPaymentId,
             },
         });
-        // Clear the customer's cart after successful payment.
-        const cart = await tx.cart.findUnique({
-            where: {
-                userId: order.userId,
-            },
-            select: {
-                id: true,
-            },
-        });
-        if (cart) {
+        /*
+         * Remove only the original cart rows associated with this order.
+         *
+         * The updatedAt condition protects cart rows modified after
+         * checkout. Newly added cart rows are not affected.
+         */
+        const cartItemSnapshots = order.items
+            .filter((item) => item.cartItemId !== null && item.cartItemUpdatedAt !== null)
+            .map((item) => ({
+            id: item.cartItemId,
+            updatedAt: item.cartItemUpdatedAt,
+        }));
+        if (cartItemSnapshots.length > 0) {
             await tx.cartItem.deleteMany({
                 where: {
-                    cartId: cart.id,
+                    OR: cartItemSnapshots.map((snapshot) => ({
+                        id: snapshot.id,
+                        updatedAt: snapshot.updatedAt,
+                    })),
                 },
             });
         }

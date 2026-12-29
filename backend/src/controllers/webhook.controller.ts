@@ -1,4 +1,3 @@
-
 import type { Request, Response } from "express";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import prisma from "../config/prisma.js";
@@ -27,6 +26,11 @@ type RazorpayWebhookPayload = {
   };
 };
 
+type WebhookClaim = {
+  claimed: boolean;
+  attempt: number | null;
+};
+
 const PROCESSING_TIMEOUT_MS = 5 * 60 * 1000;
 
 const verifyWebhookSignature = (
@@ -34,7 +38,7 @@ const verifyWebhookSignature = (
   signature: string,
   secret: string,
 ): boolean => {
-  if (!/^[a-f0-9]{64}$/i.test(signature)) {
+  if (!/^[a-fA-F0-9]{64}$/.test(signature)) {
     return false;
   }
 
@@ -51,19 +55,24 @@ const verifyWebhookSignature = (
   );
 };
 
-const getHeaderValue = (
-  value: string | string[] | undefined,
-): string => {
+const getHeaderValue = (value: string | string[] | undefined): string => {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
 };
 
+/**
+ * Atomically claims an event.
+ *
+ * The attempts value identifies the worker's claim.
+ * If an event becomes stale and another worker reclaims it,
+ * the previous worker can no longer update its status.
+ */
 const claimWebhookEvent = async (
   eventId: string,
   eventType: string,
   gatewayOrderId: string | null,
   gatewayPaymentId: string | null,
   gatewayRefundId: string | null,
-): Promise<boolean> => {
+): Promise<WebhookClaim> => {
   let existingEvent = await prisma.razorpayWebhookEvent.findUnique({
     where: { eventId },
   });
@@ -82,7 +91,7 @@ const claimWebhookEvent = async (
         },
       });
     } catch (error) {
-      // Another request may have created the same event first.
+      // Another request may have created the same event.
       existingEvent = await prisma.razorpayWebhookEvent.findUnique({
         where: { eventId },
       });
@@ -95,7 +104,6 @@ const claimWebhookEvent = async (
 
   const staleBefore = new Date(Date.now() - PROCESSING_TIMEOUT_MS);
 
-  // Only one request can change an eligible event to PROCESSING.
   const claim = await prisma.razorpayWebhookEvent.updateMany({
     where: {
       eventId,
@@ -119,31 +127,44 @@ const claimWebhookEvent = async (
     },
   });
 
-  if (claim.count === 1) {
-    return true;
+  if (claim.count !== 1) {
+    return {
+      claimed: false,
+      attempt: null,
+    };
   }
 
-  const latestEvent = await prisma.razorpayWebhookEvent.findUnique({
+  const claimedEvent = await prisma.razorpayWebhookEvent.findUnique({
     where: { eventId },
-    select: { status: true },
+    select: {
+      attempts: true,
+      status: true,
+    },
   });
 
-  if (!latestEvent) {
-    throw new Error("Webhook event could not be loaded after claiming.");
+  if (!claimedEvent || claimedEvent.status !== "PROCESSING") {
+    throw new Error("Webhook event claim could not be verified.");
   }
 
-  // A processed event or an event currently owned by another request
-  // must not be processed again.
-  return false;
+  return {
+    claimed: true,
+    attempt: claimedEvent.attempts,
+  };
 };
 
+/**
+ * Marks an event as processed only if this worker still owns
+ * the processing attempt.
+ */
 const markEventProcessed = async (
   eventId: string,
+  attempt: number,
 ): Promise<void> => {
   const result = await prisma.razorpayWebhookEvent.updateMany({
     where: {
       eventId,
       status: "PROCESSING",
+      attempts: attempt,
     },
     data: {
       status: "PROCESSED",
@@ -158,6 +179,115 @@ const markEventProcessed = async (
 };
 
 /**
+ * Marks an event as failed only if this worker still owns
+ * the processing attempt.
+ */
+const markEventFailed = async (
+  eventId: string,
+  attempt: number,
+  error: unknown,
+): Promise<void> => {
+  await prisma.razorpayWebhookEvent.updateMany({
+    where: {
+      eventId,
+      status: "PROCESSING",
+      attempts: attempt,
+    },
+    data: {
+      status: "FAILED",
+      lastError:
+        error instanceof Error
+          ? error.message.slice(0, 2000)
+          : "Unknown webhook processing error.",
+    },
+  });
+};
+
+const isValidGatewayAmount = (
+  gatewayAmount: number | undefined,
+  paymentAmount: number,
+): boolean => {
+  return (
+    typeof gatewayAmount === "number" &&
+    Number.isSafeInteger(gatewayAmount) &&
+    gatewayAmount === Math.round(paymentAmount * 100)
+  );
+};
+
+const validatePaymentEntity = (
+  entity: RazorpayEntity | undefined,
+  expectedStatus: string,
+): void => {
+  if (!entity?.id || !entity.order_id || entity.status !== expectedStatus) {
+    throw new Error(`Invalid ${expectedStatus} payment webhook payload.`);
+  }
+};
+
+const validateRefundEntity = (
+  entity: RazorpayEntity | undefined,
+  expectedStatus: string,
+): void => {
+  if (
+    !entity?.id ||
+    !entity.payment_id ||
+    entity.status !== expectedStatus ||
+    entity.currency !== "INR" ||
+    typeof entity.amount !== "number" ||
+    !Number.isSafeInteger(entity.amount) ||
+    entity.amount <= 0
+  ) {
+    throw new Error(`Invalid ${expectedStatus} refund webhook payload.`);
+  }
+};
+
+/**
+ * Finds and validates the BuildMart payment associated with
+ * a Razorpay refund.
+ *
+ * BuildMart currently supports full refunds only.
+ */
+const findRefundPayment = async (refundEntity: RazorpayEntity) => {
+  if (!refundEntity.id || !refundEntity.payment_id) {
+    throw new Error("Refund identifiers are missing.");
+  }
+
+  const payment = await prisma.payment.findFirst({
+    where: {
+      method: "ONLINE",
+      OR: [
+        { gatewayRefundId: refundEntity.id },
+        { gatewayPaymentId: refundEntity.payment_id },
+      ],
+    },
+  });
+
+  if (!payment) {
+    throw new Error(
+      `BuildMart payment not found for Razorpay refund ${refundEntity.id}.`,
+    );
+  }
+
+  if (
+    payment.gatewayPaymentId &&
+    payment.gatewayPaymentId !== refundEntity.payment_id
+  ) {
+    throw new Error("Refund payment ID does not match BuildMart.");
+  }
+
+  if (payment.gatewayRefundId && payment.gatewayRefundId !== refundEntity.id) {
+    throw new Error("Refund ID does not match the recorded refund.");
+  }
+
+  if (!isValidGatewayAmount(refundEntity.amount, Number(payment.amount))) {
+    throw new Error(
+      "Refund amount does not match the full BuildMart payment amount.",
+    );
+  }
+
+  return payment;
+};
+
+/**
  * POST /api/webhooks/razorpay
  *
  * Receives Razorpay payment and refund events.
@@ -168,7 +298,7 @@ export const handleRazorpayWebhook = async (
   res: Response,
 ): Promise<void> => {
   let eventId = "";
-  let claimedEvent = false;
+  let claimedAttempt: number | null = null;
 
   try {
     const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET;
@@ -189,18 +319,14 @@ export const handleRazorpayWebhook = async (
       return;
     }
 
-    const signature = getHeaderValue(
-      req.headers["x-razorpay-signature"],
-    );
+    const signature = getHeaderValue(req.headers["x-razorpay-signature"]);
 
-    eventId = getHeaderValue(
-      req.headers["x-razorpay-event-id"],
-    );
+    eventId = getHeaderValue(req.headers["x-razorpay-event-id"]);
 
-    if (!signature || !eventId) {
+    if (!signature || !eventId || eventId.length > 255) {
       res.status(400).json({
         success: false,
-        message: "Webhook signature or event ID is missing.",
+        message: "Webhook signature or event ID is missing or invalid.",
       });
       return;
     }
@@ -216,9 +342,7 @@ export const handleRazorpayWebhook = async (
     let webhook: RazorpayWebhookPayload;
 
     try {
-      webhook = JSON.parse(
-        req.body.toString("utf8"),
-      ) as RazorpayWebhookPayload;
+      webhook = JSON.parse(req.body.toString("utf8")) as RazorpayWebhookPayload;
     } catch {
       res.status(400).json({
         success: false,
@@ -229,7 +353,7 @@ export const handleRazorpayWebhook = async (
 
     const eventType = webhook.event;
 
-    if (!eventType) {
+    if (typeof eventType !== "string" || !eventType.trim()) {
       res.status(400).json({
         success: false,
         message: "Webhook event type is missing.",
@@ -248,7 +372,7 @@ export const handleRazorpayWebhook = async (
     const gatewayRefundId = refundEntity?.id ?? null;
 
     // Step 1: Atomically claim the event.
-    claimedEvent = await claimWebhookEvent(
+    const claim = await claimWebhookEvent(
       eventId,
       eventType,
       gatewayOrderId,
@@ -256,7 +380,7 @@ export const handleRazorpayWebhook = async (
       gatewayRefundId,
     );
 
-    if (!claimedEvent) {
+    if (!claim.claimed || claim.attempt === null) {
       res.status(200).json({
         success: true,
         message: "Webhook event is already processed or being processed.",
@@ -264,31 +388,28 @@ export const handleRazorpayWebhook = async (
       return;
     }
 
+    claimedAttempt = claim.attempt;
+
     // Step 2: Handle captured payments.
     if (eventType === "payment.captured") {
-      if (
-        !paymentEntity?.id ||
-        !paymentEntity.order_id ||
-        paymentEntity.status !== "captured"
-      ) {
-        throw new Error("Invalid captured payment payload.");
-      }
+      validatePaymentEntity(paymentEntity, "captured");
 
       const payment = await prisma.payment.findFirst({
         where: {
-          gatewayOrderId: paymentEntity.order_id,
+          gatewayOrderId: paymentEntity!.order_id,
+          method: "ONLINE",
         },
       });
 
       if (!payment) {
         throw new Error(
-          `BuildMart payment not found for Razorpay order ${paymentEntity.order_id}.`,
+          `BuildMart payment not found for Razorpay order ${paymentEntity!.order_id}.`,
         );
       }
 
       if (
-        paymentEntity.currency !== "INR" ||
-        paymentEntity.amount !== Math.round(Number(payment.amount) * 100)
+        paymentEntity!.currency !== "INR" ||
+        !isValidGatewayAmount(paymentEntity!.amount, Number(payment.amount))
       ) {
         throw new Error(
           "Captured payment amount or currency does not match the BuildMart payment.",
@@ -297,14 +418,11 @@ export const handleRazorpayWebhook = async (
 
       const result = await processCapturedPayment(
         payment.id,
-        paymentEntity.id,
+        paymentEntity!.id!,
       );
 
       if (result.status === "REFUND_REQUIRED") {
-        await requestRazorpayRefund(
-          payment.id,
-          paymentEntity.id,
-        );
+        await requestRazorpayRefund(payment.id, paymentEntity!.id!);
       }
     } else if (eventType === "payment.failed") {
       // Step 3: Handle failed payments.
@@ -315,6 +433,7 @@ export const handleRazorpayWebhook = async (
       await prisma.payment.updateMany({
         where: {
           gatewayOrderId: paymentEntity.order_id,
+          method: "ONLINE",
           status: "PENDING",
         },
         data: {
@@ -323,71 +442,87 @@ export const handleRazorpayWebhook = async (
         },
       });
     } else if (eventType === "refund.processed") {
-      // Step 4: Handle processed refunds.
-      if (!refundEntity?.id || !refundEntity.payment_id) {
-        throw new Error("Invalid processed refund payload.");
-      }
+      // Step 4: Handle successfully processed full refunds.
+      validateRefundEntity(refundEntity, "processed");
 
-      const payment = await prisma.payment.findFirst({
+      const payment = await findRefundPayment(refundEntity!);
+
+      const result = await prisma.payment.updateMany({
         where: {
+          id: payment.id,
+          method: "ONLINE",
           OR: [
-            { gatewayRefundId: refundEntity.id },
-            { gatewayPaymentId: refundEntity.payment_id },
+            { gatewayPaymentId: null },
+            { gatewayPaymentId: refundEntity!.payment_id },
+          ],
+          AND: [
+            {
+              OR: [
+                { gatewayRefundId: null },
+                { gatewayRefundId: refundEntity!.id },
+              ],
+            },
           ],
         },
-      });
-
-      if (!payment) {
-        throw new Error(
-          `BuildMart payment not found for Razorpay refund ${refundEntity.id}.`,
-        );
-      }
-
-      await prisma.payment.update({
-        where: { id: payment.id },
         data: {
           status: "REFUNDED",
-          gatewayRefundId: refundEntity.id,
-          gatewayPaymentId: refundEntity.payment_id,
+          gatewayPaymentId: refundEntity!.payment_id,
+          transactionId: refundEntity!.payment_id,
+          gatewayRefundId: refundEntity!.id,
         },
       });
+
+      if (result.count !== 1) {
+        const latestPayment = await prisma.payment.findUnique({
+          where: { id: payment.id },
+          select: {
+            status: true,
+            gatewayRefundId: true,
+          },
+        });
+
+        if (
+          latestPayment?.status !== "REFUNDED" ||
+          latestPayment.gatewayRefundId !== refundEntity!.id
+        ) {
+          throw new Error("Unable to safely update the processed refund.");
+        }
+      }
     } else if (eventType === "refund.failed") {
-      // Step 5: Handle failed refunds.
-      if (!refundEntity?.id || !refundEntity.payment_id) {
-        throw new Error("Invalid failed refund payload.");
-      }
+      // Step 5: Handle failed full refunds.
+      validateRefundEntity(refundEntity, "failed");
 
-      const payment = await prisma.payment.findFirst({
-        where: {
-          OR: [
-            { gatewayRefundId: refundEntity.id },
-            { gatewayPaymentId: refundEntity.payment_id },
-          ],
-        },
-      });
+      const payment = await findRefundPayment(refundEntity!);
 
-      if (!payment) {
-        throw new Error(
-          `BuildMart payment not found for failed refund ${refundEntity.id}.`,
-        );
-      }
-
-      // Do not allow an older failed event to undo a successful refund.
       await prisma.payment.updateMany({
         where: {
           id: payment.id,
+          method: "ONLINE",
           status: { not: "REFUNDED" },
+          OR: [
+            { gatewayPaymentId: null },
+            { gatewayPaymentId: refundEntity!.payment_id },
+          ],
+          AND: [
+            {
+              OR: [
+                { gatewayRefundId: null },
+                { gatewayRefundId: refundEntity!.id },
+              ],
+            },
+          ],
         },
         data: {
           status: "REFUND_PENDING",
-          gatewayRefundId: refundEntity.id,
-          gatewayPaymentId: refundEntity.payment_id,
+          gatewayPaymentId: refundEntity!.payment_id,
+          transactionId: refundEntity!.payment_id,
+          gatewayRefundId: refundEntity!.id,
         },
       });
     }
 
     // Unknown event types are safely acknowledged.
-    await markEventProcessed(eventId);
+    await markEventProcessed(eventId, claimedAttempt);
 
     res.status(200).json({
       success: true,
@@ -397,26 +532,11 @@ export const handleRazorpayWebhook = async (
   } catch (error) {
     console.error("Razorpay webhook processing error:", error);
 
-    if (eventId && claimedEvent) {
+    if (eventId && claimedAttempt !== null) {
       try {
-        await prisma.razorpayWebhookEvent.updateMany({
-          where: {
-            eventId,
-            status: "PROCESSING",
-          },
-          data: {
-            status: "FAILED",
-            lastError:
-              error instanceof Error
-                ? error.message
-                : "Unknown webhook processing error.",
-          },
-        });
+        await markEventFailed(eventId, claimedAttempt, error);
       } catch (databaseError) {
-        console.error(
-          "Unable to update webhook event:",
-          databaseError,
-        );
+        console.error("Unable to update webhook event:", databaseError);
       }
     }
 

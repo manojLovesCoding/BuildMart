@@ -240,6 +240,8 @@ export const createCheckout = async (req: Request, res: Response) => {
 
         const orderItems: {
           productId: string;
+          cartItemId: string | null;
+          cartItemUpdatedAt: Date | null;
           productName: string;
           sku: string;
           unit: MeasurementUnit;
@@ -320,6 +322,13 @@ export const createCheckout = async (req: Request, res: Response) => {
 
           orderItems.push({
             productId: product.id,
+
+            // Online orders retain the original cart row reference.
+            // COD orders clear the cart inside this transaction.
+            cartItemId: paymentMethod === "ONLINE" ? item.id : null,
+            cartItemUpdatedAt:
+              paymentMethod === "ONLINE" ? item.updatedAt : null,
+
             productName: product.name,
             sku: product.sku,
             unit: product.unit as MeasurementUnit,

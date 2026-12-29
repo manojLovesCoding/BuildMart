@@ -38,16 +38,24 @@ export const verifyRazorpayPayment = async (req, res) => {
         const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
         if (typeof razorpay_order_id !== "string" ||
             typeof razorpay_payment_id !== "string" ||
-            typeof razorpay_signature !== "string") {
+            typeof razorpay_signature !== "string" ||
+            !razorpay_order_id.trim() ||
+            !razorpay_payment_id.trim()) {
             return res.status(400).json({
                 success: false,
                 message: "Invalid payment verification details.",
             });
         }
+        // Razorpay HMAC SHA-256 signatures must contain exactly 64 hex characters.
+        if (!/^[a-fA-F0-9]{64}$/.test(razorpay_signature)) {
+            throw new PaymentError("Payment signature verification failed.", 400);
+        }
         const { keySecret, instance } = getRazorpayInstance();
+        // Find the payment using both the gateway order ID and customer ownership.
         const payment = await prisma.payment.findFirst({
             where: {
                 gatewayOrderId: razorpay_order_id,
+                method: "ONLINE",
                 order: {
                     userId,
                 },
@@ -72,7 +80,7 @@ export const verifyRazorpayPayment = async (req, res) => {
             !timingSafeEqual(generatedBuffer, receivedBuffer)) {
             throw new PaymentError("Payment signature verification failed.", 400);
         }
-        // Confirm the payment with Razorpay.
+        // Confirm the payment directly with Razorpay.
         const gatewayPayment = await instance.payments.fetch(razorpay_payment_id);
         if (gatewayPayment.order_id !== razorpay_order_id ||
             gatewayPayment.status !== "captured" ||

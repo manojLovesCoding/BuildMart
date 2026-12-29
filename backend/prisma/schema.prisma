@@ -229,8 +229,9 @@ model CartItem {
   width     Decimal? @db.Decimal(10, 2)
   height    Decimal? @db.Decimal(10, 2)
 
-  cart    Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
-  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  cart       Cart        @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  orderItems OrderItem[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -284,6 +285,10 @@ model OrderItem {
   orderId   String
   productId String?
 
+  // Original cart row reference and modification timestamp.
+  cartItemId        String?
+  cartItemUpdatedAt DateTime?
+
   productName String
   sku         String
   unit        MeasurementUnit
@@ -296,10 +301,12 @@ model OrderItem {
   unitPrice  Decimal @db.Decimal(12, 2)
   totalPrice Decimal @db.Decimal(12, 2)
 
-  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  order    Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product  Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
+  cartItem CartItem? @relation(fields: [cartItemId], references: [id], onDelete: SetNull)
 
   @@index([orderId])
+  @@index([cartItemId])
 }
 
 model Payment {
@@ -394,16 +401,14 @@ model RazorpayWebhookEvent {
   @@index([gatewayRefundId])
 }
 
-
-
 model StoreSettings {
   id String @id @default("default")
 
   // Store profile
-  storeName   String  @default("BuildMart")
+  storeName    String  @default("BuildMart")
   businessName String?
-  email       String?
-  phone       String?
+  email        String?
+  phone        String?
 
   // Business address
   addressLine String?

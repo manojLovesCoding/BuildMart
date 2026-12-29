@@ -161,26 +161,6 @@ export const cancelMyOrder = async (req, res) => {
             return;
         }
         /*
-         * TEMPORARY DIAGNOSTIC:
-         * Compare the authenticated user ID with the actual order owner.
-         */
-        const orderOwner = await prisma.order.findUnique({
-            where: {
-                id: orderId,
-            },
-            select: {
-                userId: true,
-                status: true,
-            },
-        });
-        console.log("CANCELLATION AUTH CHECK:", {
-            orderId,
-            authenticatedUserId: userId,
-            orderOwnerUserId: orderOwner?.userId ?? null,
-            orderStatus: orderOwner?.status ?? null,
-            userMatches: orderOwner?.userId === userId,
-        });
-        /*
          * Step 1: Lock the order, then its payment.
          * Payment capture uses the same locking order.
          */

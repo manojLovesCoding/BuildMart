@@ -217,6 +217,10 @@ export const createCheckout = async (req, res) => {
                 subtotal = roundMoney(subtotal + itemSubtotal);
                 orderItems.push({
                     productId: product.id,
+                    // Online orders retain the original cart row reference.
+                    // COD orders clear the cart inside this transaction.
+                    cartItemId: paymentMethod === "ONLINE" ? item.id : null,
+                    cartItemUpdatedAt: paymentMethod === "ONLINE" ? item.updatedAt : null,
                     productName: product.name,
                     sku: product.sku,
                     unit: product.unit,
