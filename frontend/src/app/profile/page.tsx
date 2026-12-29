@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import Link from "next/link";
 import {
   ShoppingBag,
@@ -18,53 +18,47 @@ import {
 import { toast } from "react-toastify";
 
 import ProtectedRoute from "@/components/auth/ProtectedRoute";
-import { useAuth } from "@/context/AuthContext";
+import { useAuth, type User } from "@/context/AuthContext";
 import { apiRequest } from "@/lib/api";
 
 interface ProfileUpdateResponse {
   success: boolean;
   message: string;
-  user: {
-    id: string;
-    name: string;
-    email: string;
-    phone: string | null;
-    role: string;
-    isActive: boolean;
-    createdAt: string;
-  };
+  user: User;
 }
 
+interface ProfileFormData {
+  name: string;
+  phone: string;
+}
+
+const getProfileFormData = (user: User | null): ProfileFormData => ({
+  name: user?.name || "",
+  phone: user?.phone || "",
+});
+
 function ProfileContent() {
-  const { user, refreshUser } = useAuth();
+  const { user, updateUser } = useAuth();
 
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [formData, setFormData] = useState<ProfileFormData>(() =>
+    getProfileFormData(user),
+  );
 
-  const [formData, setFormData] = useState({
-    name: user?.name || "",
-    phone: user?.phone || "",
-  });
+  const isSavingRef = useRef(false);
 
   const handleEdit = () => {
-    setFormData({
-      name: user?.name || "",
-      phone: user?.phone || "",
-    });
-
+    setFormData(getProfileFormData(user));
     setIsEditing(true);
   };
 
   const handleCancel = () => {
-    setFormData({
-      name: user?.name || "",
-      phone: user?.phone || "",
-    });
-
+    setFormData(getProfileFormData(user));
     setIsEditing(false);
   };
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
 
     setFormData((previous) => ({
@@ -73,10 +67,10 @@ function ProfileContent() {
     }));
   };
 
-  const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSave = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
-    if (isSaving) return;
+    if (isSavingRef.current) return;
 
     const trimmedName = formData.name.trim();
     const trimmedPhone = formData.phone.trim();
@@ -91,9 +85,10 @@ function ProfileContent() {
       return;
     }
 
-    try {
-      setIsSaving(true);
+    isSavingRef.current = true;
+    setIsSaving(true);
 
+    try {
       const response = await apiRequest<ProfileUpdateResponse>("/profile", {
         method: "PUT",
         body: JSON.stringify({
@@ -106,17 +101,19 @@ function ProfileContent() {
         throw new Error(response.message || "Unable to update profile.");
       }
 
-      // Refresh shared authentication state with updated profile details
-      await refreshUser();
+      // Update shared authentication state without another API request.
+      updateUser(response.user);
+
+      setFormData(getProfileFormData(response.user));
+      setIsEditing(false);
 
       toast.success(response.message || "Profile updated successfully!");
-
-      setIsEditing(false);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Unable to update profile.",
       );
     } finally {
+      isSavingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -126,7 +123,6 @@ function ProfileContent() {
 
   return (
     <main className="min-h-screen bg-stone-100">
-      {/* Header */}
       <header className="border-b border-gray-200 bg-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2">
@@ -150,22 +146,21 @@ function ProfileContent() {
       </header>
 
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
-        {/* Page heading */}
         <div className="mb-8">
           <p className="text-sm font-semibold uppercase tracking-wide text-orange-600">
             My Account
           </p>
 
-          <h1 className="mt-2 text-3xl font-bold text-gray-900">My Profile</h1>
+          <h1 className="mt-2 text-3xl font-bold text-gray-900">
+            My Profile
+          </h1>
 
           <p className="mt-2 text-sm text-gray-500">
             View and manage your personal information and account details.
           </p>
         </div>
 
-        {/* Profile card */}
         <section className="overflow-hidden rounded-3xl border border-gray-200 bg-white shadow-sm">
-          {/* Profile header */}
           <div className="bg-gradient-to-r from-orange-600 to-orange-500 px-6 py-8 text-white sm:px-8">
             <div className="flex flex-col items-center gap-5 sm:flex-row">
               <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-white/20 text-white">
@@ -177,7 +172,9 @@ function ProfileContent() {
                   {user?.name || "Customer"}
                 </h2>
 
-                <p className="mt-1 text-sm text-orange-100">{user?.email}</p>
+                <p className="mt-1 text-sm text-orange-100">
+                  {user?.email}
+                </p>
 
                 <span className="mt-3 inline-flex items-center gap-2 rounded-full bg-white/20 px-3 py-1 text-xs font-semibold">
                   <ShieldCheck size={14} />
@@ -187,7 +184,6 @@ function ProfileContent() {
             </div>
           </div>
 
-          {/* Personal information */}
           <div className="p-6 sm:p-8">
             <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div>
@@ -213,10 +209,8 @@ function ProfileContent() {
             </div>
 
             {isEditing ? (
-              /* Edit profile form */
               <form onSubmit={handleSave} className="space-y-6">
                 <div className="grid gap-6 sm:grid-cols-2">
-                  {/* Full name */}
                   <div>
                     <label
                       htmlFor="name"
@@ -247,7 +241,6 @@ function ProfileContent() {
                     </div>
                   </div>
 
-                  {/* Phone */}
                   <div>
                     <label
                       htmlFor="phone"
@@ -276,7 +269,6 @@ function ProfileContent() {
                     </div>
                   </div>
 
-                  {/* Email - read only */}
                   <div className="sm:col-span-2">
                     <label
                       htmlFor="email"
@@ -307,7 +299,6 @@ function ProfileContent() {
                   </div>
                 </div>
 
-                {/* Form actions */}
                 <div className="flex flex-col-reverse gap-3 border-t border-gray-100 pt-6 sm:flex-row sm:justify-end">
                   <button
                     type="button"
@@ -339,9 +330,7 @@ function ProfileContent() {
                 </div>
               </form>
             ) : (
-              /* Profile details */
               <div className="grid gap-6 sm:grid-cols-2">
-                {/* Full name */}
                 <div className="rounded-2xl border border-gray-100 bg-stone-50 p-5">
                   <div className="flex items-center gap-3">
                     <div className="rounded-lg bg-orange-100 p-2 text-orange-600">
@@ -358,7 +347,6 @@ function ProfileContent() {
                   </p>
                 </div>
 
-                {/* Email */}
                 <div className="rounded-2xl border border-gray-100 bg-stone-50 p-5">
                   <div className="flex items-center gap-3">
                     <div className="rounded-lg bg-orange-100 p-2 text-orange-600">
@@ -375,7 +363,6 @@ function ProfileContent() {
                   </p>
                 </div>
 
-                {/* Phone */}
                 <div className="rounded-2xl border border-gray-100 bg-stone-50 p-5">
                   <div className="flex items-center gap-3">
                     <div className="rounded-lg bg-orange-100 p-2 text-orange-600">
@@ -392,7 +379,6 @@ function ProfileContent() {
                   </p>
                 </div>
 
-                {/* Role */}
                 <div className="rounded-2xl border border-gray-100 bg-stone-50 p-5">
                   <div className="flex items-center gap-3">
                     <div className="rounded-lg bg-green-100 p-2 text-green-600">
@@ -412,7 +398,6 @@ function ProfileContent() {
             )}
           </div>
 
-          {/* Account status */}
           <div className="border-t border-gray-100 bg-white px-6 py-6 sm:px-8">
             <div className="flex items-center justify-between gap-4">
               <div>
@@ -442,7 +427,6 @@ function ProfileContent() {
           </div>
         </section>
 
-        {/* Quick links */}
         <section className="mt-8 grid gap-5 sm:grid-cols-2">
           <Link
             href="/addresses"

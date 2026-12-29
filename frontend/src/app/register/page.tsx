@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
@@ -18,9 +18,17 @@ import {
 import { toast } from "react-toastify";
 import { useAuth } from "@/context/AuthContext";
 
+const registrationMotion = {
+  initial: { opacity: 0, y: 20 },
+  animate: { opacity: 1, y: 0 },
+  transition: { duration: 0.4 },
+};
+
 export default function RegisterPage() {
   const router = useRouter();
   const { register } = useAuth();
+
+  const submittingRef = useRef(false);
 
   const [formData, setFormData] = useState({
     name: "",
@@ -33,15 +41,19 @@ export default function RegisterPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const { name, value } = event.target;
+
     setFormData((previous) => ({
       ...previous,
-      [e.target.name]: e.target.value,
+      [name]: value,
     }));
   };
 
-  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    if (submittingRef.current) return;
 
     const { name, email, phone, password, confirmPassword } = formData;
 
@@ -60,6 +72,8 @@ export default function RegisterPage() {
       return;
     }
 
+    submittingRef.current = true;
+
     try {
       setSubmitting(true);
 
@@ -74,9 +88,10 @@ export default function RegisterPage() {
       router.push("/login");
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Registration failed"
+        error instanceof Error ? error.message : "Registration failed",
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -84,9 +99,7 @@ export default function RegisterPage() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-stone-100 px-4 py-10">
       <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
+        {...registrationMotion}
         className="grid w-full max-w-5xl overflow-hidden rounded-3xl bg-white shadow-xl md:grid-cols-2"
       >
         {/* Brand section */}
@@ -98,6 +111,7 @@ export default function RegisterPage() {
             <div className="rounded-xl bg-white p-2 text-orange-600">
               <ShoppingBag size={27} />
             </div>
+
             <span className="text-2xl font-extrabold tracking-tight">
               BuildMart
             </span>
@@ -107,9 +121,11 @@ export default function RegisterPage() {
             <p className="mb-4 text-sm font-semibold uppercase tracking-[0.2em] text-orange-100">
               Join BuildMart
             </p>
+
             <h1 className="text-4xl font-bold leading-tight">
               Your next project starts here.
             </h1>
+
             <p className="mt-5 leading-7 text-orange-100">
               Create an account to explore quality building materials,
               manage orders and enjoy convenient shopping.
@@ -136,15 +152,21 @@ export default function RegisterPage() {
               <p className="mb-2 text-sm font-semibold uppercase tracking-wider text-orange-600">
                 Get started
               </p>
+
               <h2 className="text-3xl font-bold text-gray-900">
                 Create account
               </h2>
+
               <p className="mt-2 text-sm text-gray-500">
                 Register to start shopping with BuildMart.
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form
+              onSubmit={handleSubmit}
+              className="space-y-4"
+              aria-busy={submitting}
+            >
               <div>
                 <label
                   htmlFor="name"
@@ -152,11 +174,13 @@ export default function RegisterPage() {
                 >
                   Full name
                 </label>
+
                 <div className="relative">
                   <User
                     size={19}
                     className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"
                   />
+
                   <input
                     id="name"
                     name="name"
@@ -179,11 +203,13 @@ export default function RegisterPage() {
                 >
                   Email address
                 </label>
+
                 <div className="relative">
                   <Mail
                     size={19}
                     className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"
                   />
+
                   <input
                     id="email"
                     name="email"
@@ -203,13 +229,18 @@ export default function RegisterPage() {
                   htmlFor="phone"
                   className="mb-2 block text-sm font-semibold text-gray-700"
                 >
-                  Phone number <span className="font-normal text-gray-400">(optional)</span>
+                  Phone number{" "}
+                  <span className="font-normal text-gray-400">
+                    (optional)
+                  </span>
                 </label>
+
                 <div className="relative">
                   <Phone
                     size={19}
                     className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"
                   />
+
                   <input
                     id="phone"
                     name="phone"
@@ -230,11 +261,13 @@ export default function RegisterPage() {
                 >
                   Password
                 </label>
+
                 <div className="relative">
                   <LockKeyhole
                     size={19}
                     className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"
                   />
+
                   <input
                     id="password"
                     name="password"
@@ -247,10 +280,14 @@ export default function RegisterPage() {
                     placeholder="Minimum 8 characters"
                     className="w-full rounded-xl border border-gray-200 py-3 pl-12 pr-12 text-sm text-gray-900 outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
                   />
+
                   <button
                     type="button"
-                    onClick={() => setShowPassword(!showPassword)}
+                    onClick={() =>
+                      setShowPassword((previous) => !previous)
+                    }
                     aria-label={showPassword ? "Hide password" : "Show password"}
+                    aria-pressed={showPassword}
                     className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700"
                   >
                     {showPassword ? <EyeOff size={19} /> : <Eye size={19} />}
@@ -265,11 +302,13 @@ export default function RegisterPage() {
                 >
                   Confirm password
                 </label>
+
                 <div className="relative">
                   <LockKeyhole
                     size={19}
                     className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"
                   />
+
                   <input
                     id="confirmPassword"
                     name="confirmPassword"
@@ -287,9 +326,11 @@ export default function RegisterPage() {
               <button
                 type="submit"
                 disabled={submitting}
+                aria-busy={submitting}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 py-3.5 font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {submitting ? "Creating account..." : "Create account"}
+
                 {!submitting && <ArrowRight size={18} />}
               </button>
             </form>

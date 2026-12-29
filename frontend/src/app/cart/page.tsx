@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
@@ -71,15 +70,15 @@ type CartResponse = {
   cart: Cart;
 };
 
-const formatPrice = (price: number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(price);
+const inrFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
 
-const unitLabel = (unit: string) =>
-  unit.replaceAll("_", " ").toLowerCase();
+const formatPrice = (price: number) => inrFormatter.format(price);
+
+const unitLabel = (unit: string) => unit.replaceAll("_", " ").toLowerCase();
 
 function CartContent() {
   const [cart, setCart] = useState<Cart | null>(null);
@@ -89,64 +88,54 @@ function CartContent() {
   const [removingItem, setRemovingItem] = useState<string | null>(null);
   const [clearingCart, setClearingCart] = useState(false);
 
-  const fetchCart = useCallback(async () => {
+  // Fetch cart data with optional request cancellation.
+  const fetchCart = useCallback(async (signal?: AbortSignal) => {
     try {
-      setError("");
+      const response = await apiRequest<CartResponse>("/cart", {
+        signal,
+      });
 
-      const response = await apiRequest<CartResponse>("/cart");
-
-      setCart(response.cart);
+      if (!signal?.aborted) {
+        setCart(response.cart);
+        setError("");
+      }
     } catch (err) {
+      if (signal?.aborted) return;
+
       setError(
         err instanceof Error
           ? err.message
           : "Unable to load your shopping cart.",
       );
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   }, []);
-
+  // Load cart once when the component mounts.
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
 
-    const loadCart = async () => {
-      try {
-        const response = await apiRequest<CartResponse>("/cart");
-
-        if (!cancelled) {
-          setCart(response.cart);
-          setError("");
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load your shopping cart.",
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchCart(controller.signal);
       }
-    };
-
-    loadCart();
+    });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, []);
+  }, [fetchCart]);
 
-  const updateQuantity = async (
-    item: CartItem,
-    newQuantity: number,
-  ) => {
-    if (newQuantity < 1 || newQuantity > 100) return;
+  // Update item quantity.
+  const updateQuantity = async (item: CartItem, newQuantity: number) => {
+    if (newQuantity < 1 || newQuantity > 100 || updatingItem !== null) {
+      return;
+    }
 
     setUpdatingItem(item.id);
+    setError("");
 
     try {
       const response = await apiRequest<CartResponse>(
@@ -160,20 +149,21 @@ function CartContent() {
       );
 
       setCart(response.cart);
-      setError("");
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to update cart quantity.",
+        err instanceof Error ? err.message : "Unable to update cart quantity.",
       );
     } finally {
       setUpdatingItem(null);
     }
   };
 
+  // Remove an individual cart item.
   const removeItem = async (itemId: string) => {
+    if (removingItem !== null || updatingItem !== null) return;
+
     setRemovingItem(itemId);
+    setError("");
 
     try {
       const response = await apiRequest<CartResponse>(
@@ -184,20 +174,26 @@ function CartContent() {
       );
 
       setCart(response.cart);
-      setError("");
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to remove this product.",
+        err instanceof Error ? err.message : "Unable to remove this product.",
       );
     } finally {
       setRemovingItem(null);
     }
   };
 
+  // Clear all cart items after confirmation.
   const clearCart = async () => {
-    if (!cart || cart.items.length === 0 || clearingCart) return;
+    if (
+      !cart ||
+      cart.items.length === 0 ||
+      clearingCart ||
+      updatingItem !== null ||
+      removingItem !== null
+    ) {
+      return;
+    }
 
     const confirmed = window.confirm(
       "Are you sure you want to remove all products from your cart?",
@@ -206,6 +202,7 @@ function CartContent() {
     if (!confirmed) return;
 
     setClearingCart(true);
+    setError("");
 
     try {
       const response = await apiRequest<CartResponse>("/cart", {
@@ -213,12 +210,9 @@ function CartContent() {
       });
 
       setCart(response.cart);
-      setError("");
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to clear your cart.",
+        err instanceof Error ? err.message : "Unable to clear your cart.",
       );
     } finally {
       setClearingCart(false);
@@ -228,10 +222,7 @@ function CartContent() {
   if (loading) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center bg-stone-50">
-        <LoaderCircle
-          size={40}
-          className="animate-spin text-orange-600"
-        />
+        <LoaderCircle size={40} className="animate-spin text-orange-600" />
         <p className="mt-4 text-sm font-medium text-stone-500">
           Loading your shopping cart...
         </p>
@@ -248,12 +239,11 @@ function CartContent() {
           Unable to load cart
         </h1>
 
-        <p className="mt-2 max-w-md text-sm text-stone-500">
-          {error}
-        </p>
+        <p className="mt-2 max-w-md text-sm text-stone-500">{error}</p>
 
         <button
           onClick={() => {
+            setError("");
             setLoading(true);
             void fetchCart();
           }}
@@ -319,9 +309,7 @@ function CartContent() {
 
           <span>/</span>
 
-          <span className="font-semibold text-stone-800">
-            Shopping Cart
-          </span>
+          <span className="font-semibold text-stone-800">Shopping Cart</span>
         </div>
 
         {/* Page Heading */}
@@ -358,8 +346,8 @@ function CartContent() {
             </h2>
 
             <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-stone-500">
-              You have not added any products yet. Explore our collection
-              of hardware, plywood, glass and other building materials.
+              You have not added any products yet. Explore our collection of
+              hardware, plywood, glass and other building materials.
             </p>
 
             <Link
@@ -382,7 +370,11 @@ function CartContent() {
 
                 <button
                   onClick={clearCart}
-                  disabled={clearingCart}
+                  disabled={
+                    clearingCart ||
+                    updatingItem !== null ||
+                    removingItem !== null
+                  }
                   className="inline-flex items-center gap-2 text-sm font-semibold text-red-600 hover:text-red-700 disabled:opacity-50"
                 >
                   {clearingCart ? (
@@ -403,9 +395,7 @@ function CartContent() {
                 const isAreaProduct = product.pricingType === "AREA";
                 const quantity = Number(item.quantity);
                 const itemSubtotal = Number(item.subtotal);
-                const itemStock = Number(
-                  product.inventory?.quantity ?? 0,
-                );
+                const itemStock = Number(product.inventory?.quantity ?? 0);
 
                 return (
                   <div
@@ -423,16 +413,13 @@ function CartContent() {
                             src={image.imageUrl}
                             alt={image.altText || product.name}
                             fill
-                            unoptimized
-                            sizes="144px"
+                            sizes="(max-width: 640px) 100vw, 144px"
                             className="object-contain p-3"
                           />
                         ) : (
                           <div className="flex flex-col items-center text-stone-300">
                             <ImageIcon size={35} />
-                            <span className="mt-2 text-xs">
-                              No image
-                            </span>
+                            <span className="mt-2 text-xs">No image</span>
                           </div>
                         )}
                       </Link>
@@ -461,7 +448,11 @@ function CartContent() {
 
                           <button
                             onClick={() => removeItem(item.id)}
-                            disabled={removingItem === item.id}
+                            disabled={
+                              removingItem === item.id ||
+                              updatingItem !== null ||
+                              clearingCart
+                            }
                             aria-label={`Remove ${product.name}`}
                             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-stone-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
                           >
@@ -508,8 +499,8 @@ function CartContent() {
                             </p>
 
                             <p className="mt-1 text-xs text-stone-500">
-                              {Number(item.areaPerUnit ?? 0).toFixed(3)} sq.
-                              ft. per item × {quantity} ={" "}
+                              {Number(item.areaPerUnit ?? 0).toFixed(3)} sq. ft.
+                              per item × {quantity} ={" "}
                               {Number(item.totalArea ?? 0).toFixed(3)} sq. ft.
                             </p>
                           </div>
@@ -529,7 +520,9 @@ function CartContent() {
                                 }
                                 disabled={
                                   quantity <= 1 ||
-                                  updatingItem === item.id
+                                  updatingItem === item.id ||
+                                  removingItem !== null ||
+                                  clearingCart
                                 }
                                 aria-label="Decrease quantity"
                                 className="p-2.5 text-stone-600 hover:text-orange-600 disabled:opacity-40"
@@ -554,7 +547,9 @@ function CartContent() {
                                 }
                                 disabled={
                                   quantity >= 100 ||
-                                  updatingItem === item.id
+                                  updatingItem === item.id ||
+                                  removingItem !== null ||
+                                  clearingCart
                                 }
                                 aria-label="Increase quantity"
                                 className="p-2.5 text-stone-600 hover:text-orange-600 disabled:opacity-40"
@@ -600,9 +595,7 @@ function CartContent() {
 
               <div className="mt-6 space-y-4">
                 <div className="flex justify-between gap-3 text-sm">
-                  <span className="text-stone-500">
-                    Products
-                  </span>
+                  <span className="text-stone-500">Products</span>
 
                   <span className="font-semibold text-stone-800">
                     {cart?.itemCount ?? items.length}
@@ -610,9 +603,7 @@ function CartContent() {
                 </div>
 
                 <div className="flex justify-between gap-3 text-sm">
-                  <span className="text-stone-500">
-                    Total Quantity
-                  </span>
+                  <span className="text-stone-500">Total Quantity</span>
 
                   <span className="font-semibold text-stone-800">
                     {Number(cart?.totalQuantity ?? 0)}
@@ -620,9 +611,7 @@ function CartContent() {
                 </div>
 
                 <div className="flex justify-between gap-3 text-sm">
-                  <span className="text-stone-500">
-                    Product Subtotal
-                  </span>
+                  <span className="text-stone-500">Product Subtotal</span>
 
                   <span className="font-semibold text-stone-800">
                     {formatPrice(subtotal)}
@@ -641,8 +630,7 @@ function CartContent() {
                   </div>
 
                   <p className="mt-2 text-xs leading-5 text-stone-500">
-                    GST and delivery charges will be calculated during
-                    checkout.
+                    GST and delivery charges will be calculated during checkout.
                   </p>
                 </div>
               </div>
@@ -656,10 +644,7 @@ function CartContent() {
               </Link>
 
               <div className="mt-5 flex items-start gap-3 rounded-xl bg-stone-50 p-4">
-                <ShieldCheck
-                  size={21}
-                  className="shrink-0 text-green-600"
-                />
+                <ShieldCheck size={21} className="shrink-0 text-green-600" />
 
                 <div>
                   <p className="text-xs font-bold text-stone-800">

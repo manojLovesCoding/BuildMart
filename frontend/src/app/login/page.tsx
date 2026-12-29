@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
@@ -16,27 +16,41 @@ import {
 import { toast } from "react-toastify";
 import { useAuth } from "@/context/AuthContext";
 
+const loginMotion = {
+  initial: { opacity: 0, y: 20 },
+  animate: { opacity: 1, y: 0 },
+  transition: { duration: 0.4 },
+};
+
 export default function LoginPage() {
   const router = useRouter();
   const { login } = useAuth();
+
+  const submittingRef = useRef(false);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
 
-    if (!email.trim() || !password) {
+    if (submittingRef.current) return;
+
+    const normalizedEmail = email.trim();
+
+    if (!normalizedEmail || !password) {
       toast.error("Please enter your email and password");
       return;
     }
 
+    submittingRef.current = true;
+
     try {
       setSubmitting(true);
 
-      const user = await login(email.trim(), password);
+      const user = await login(normalizedEmail, password);
 
       toast.success(`Welcome back, ${user.name}!`);
 
@@ -61,6 +75,7 @@ export default function LoginPage() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Login failed");
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -68,9 +83,7 @@ export default function LoginPage() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-stone-100 px-4 py-10">
       <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
+        {...loginMotion}
         className="grid w-full max-w-5xl overflow-hidden rounded-3xl bg-white shadow-xl md:grid-cols-2"
       >
         {/* Brand section */}
@@ -82,6 +95,7 @@ export default function LoginPage() {
             <div className="rounded-xl bg-white p-2 text-orange-600">
               <ShoppingBag size={27} />
             </div>
+
             <span className="text-2xl font-extrabold tracking-tight">
               BuildMart
             </span>
@@ -91,9 +105,11 @@ export default function LoginPage() {
             <p className="mb-4 text-sm font-semibold uppercase tracking-[0.2em] text-orange-100">
               Build better. Build smarter.
             </p>
+
             <h1 className="text-4xl font-bold leading-tight">
               Everything you need to build something great.
             </h1>
+
             <p className="mt-5 leading-7 text-orange-100">
               Discover quality hardware, plywood, glass, laminates and building
               materials in one place.
@@ -120,15 +136,21 @@ export default function LoginPage() {
               <p className="mb-2 text-sm font-semibold uppercase tracking-wider text-orange-600">
                 Welcome back
               </p>
+
               <h2 className="text-3xl font-bold text-gray-900">
                 Sign in to BuildMart
               </h2>
+
               <p className="mt-2 text-sm text-gray-500">
                 Enter your account details to continue.
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-5">
+            <form
+              onSubmit={handleSubmit}
+              className="space-y-5"
+              aria-busy={submitting}
+            >
               <div>
                 <label
                   htmlFor="email"
@@ -136,18 +158,20 @@ export default function LoginPage() {
                 >
                   Email address
                 </label>
+
                 <div className="relative">
                   <Mail
                     size={19}
                     className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"
                   />
+
                   <input
                     id="email"
                     type="email"
                     autoComplete="email"
                     required
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(event) => setEmail(event.target.value)}
                     placeholder="you@example.com"
                     className="w-full rounded-xl border border-gray-200 py-3.5 pl-12 pr-4 text-sm text-gray-900 outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
                   />
@@ -161,27 +185,33 @@ export default function LoginPage() {
                 >
                   Password
                 </label>
+
                 <div className="relative">
                   <LockKeyhole
                     size={19}
                     className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"
                   />
+
                   <input
                     id="password"
                     type={showPassword ? "text" : "password"}
                     autoComplete="current-password"
                     required
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(event) => setPassword(event.target.value)}
                     placeholder="Enter your password"
                     className="w-full rounded-xl border border-gray-200 py-3.5 pl-12 pr-12 text-sm text-gray-900 outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
                   />
+
                   <button
                     type="button"
-                    onClick={() => setShowPassword(!showPassword)}
+                    onClick={() =>
+                      setShowPassword((previous) => !previous)
+                    }
                     aria-label={
                       showPassword ? "Hide password" : "Show password"
                     }
+                    aria-pressed={showPassword}
                     className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700"
                   >
                     {showPassword ? <EyeOff size={19} /> : <Eye size={19} />}
@@ -192,9 +222,11 @@ export default function LoginPage() {
               <button
                 type="submit"
                 disabled={submitting}
+                aria-busy={submitting}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 py-3.5 font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {submitting ? "Signing in..." : "Sign in"}
+
                 {!submitting && <ArrowRight size={18} />}
               </button>
             </form>

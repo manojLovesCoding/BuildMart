@@ -1,6 +1,14 @@
+
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import Link from "next/link";
 import {
   ShoppingBag,
@@ -85,35 +93,61 @@ function AddressesContent() {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingAddress, setEditingAddress] = useState<Address | null>(null);
   const [formData, setFormData] = useState<AddressFormData>(initialFormData);
-
   const [deleteAddress, setDeleteAddress] = useState<Address | null>(null);
 
-  // Fetch customer addresses
-  const fetchAddresses = useCallback(async () => {
-    try {
-      setLoading(true);
+  const savingRef = useRef(false);
+  const deletingRef = useRef(false);
+  const settingDefaultRef = useRef(false);
 
-      const response = await apiRequest<AddressResponse>("/addresses");
+  // Fetch addresses. An optional signal allows outdated requests to be cancelled.
+  const fetchAddresses = useCallback(
+    async (signal?: AbortSignal): Promise<void> => {
+      try {
+        setLoading(true);
 
-      setAddresses(response.addresses || []);
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Unable to fetch addresses",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+        const response = await apiRequest<AddressResponse>("/addresses", {
+          signal,
+        });
+
+        if (signal?.aborted) return;
+
+        setAddresses(response.addresses || []);
+      } catch (error) {
+        if (signal?.aborted) return;
+
+        toast.error(
+          error instanceof Error ? error.message : "Unable to fetch addresses",
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
-    const loadAddresses = async () => {
-      await fetchAddresses();
-    };
+    const controller = new AbortController();
 
-    loadAddresses();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchAddresses(controller.signal);
+      }
+    });
+
+    return () => {
+      controller.abort();
+    };
   }, [fetchAddresses]);
 
-  // Open add address form
+  const resetForm = useCallback(() => {
+    setIsFormOpen(false);
+    setEditingAddress(null);
+    setFormData(initialFormData);
+  }, []);
+
+  // Open add address form.
   const handleAddAddress = () => {
     setEditingAddress(null);
 
@@ -127,7 +161,7 @@ function AddressesContent() {
     setIsFormOpen(true);
   };
 
-  // Open edit address form
+  // Open edit address form.
   const handleEditAddress = (address: Address) => {
     setEditingAddress(address);
 
@@ -145,25 +179,25 @@ function AddressesContent() {
     setIsFormOpen(true);
   };
 
-  // Handle form input changes
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     const { name, value, type, checked } = e.target;
 
-    setFormData((prev) => ({
-      ...prev,
+    setFormData((previous) => ({
+      ...previous,
       [name]: type === "checkbox" ? checked : value,
     }));
   };
 
-  // Add or update address
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  // Add or update address.
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
-    if (saving) return;
+    if (savingRef.current) return;
+
+    savingRef.current = true;
+    setSaving(true);
 
     try {
-      setSaving(true);
-
       const endpoint = editingAddress
         ? `/addresses/${editingAddress.id}`
         : "/addresses";
@@ -175,6 +209,10 @@ function AddressesContent() {
         body: JSON.stringify(formData),
       });
 
+      if (!response.success) {
+        throw new Error(response.message || "Unable to save address.");
+      }
+
       toast.success(
         response.message ||
           (editingAddress
@@ -182,27 +220,54 @@ function AddressesContent() {
             : "Address added successfully"),
       );
 
-      setIsFormOpen(false);
-      setEditingAddress(null);
-      setFormData(initialFormData);
+      resetForm();
 
-      await fetchAddresses();
+      if (response.address) {
+        const updatedAddress = response.address;
+
+        setAddresses((previous) => {
+          if (editingAddress) {
+            return previous.map((address) =>
+              address.id === updatedAddress.id
+                ? updatedAddress
+                : updatedAddress.isDefault
+                  ? { ...address, isDefault: false }
+                  : address,
+            );
+          }
+
+          return [
+            ...previous.map((address) =>
+              updatedAddress.isDefault
+                ? { ...address, isDefault: false }
+                : address,
+            ),
+            updatedAddress,
+          ];
+        });
+      } else if (response.addresses) {
+        setAddresses(response.addresses);
+      } else {
+        await fetchAddresses();
+      }
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Unable to save address",
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
-  // Set default address
+  // Set default address.
   const handleSetDefault = async (addressId: string) => {
-    if (settingDefault) return;
+    if (settingDefaultRef.current) return;
+
+    settingDefaultRef.current = true;
+    setSettingDefault(addressId);
 
     try {
-      setSettingDefault(addressId);
-
       const response = await apiRequest<AddressResponse>(
         `/addresses/${addressId}/default`,
         {
@@ -210,9 +275,24 @@ function AddressesContent() {
         },
       );
 
-      toast.success(response.message || "Default address updated successfully");
+      if (!response.success) {
+        throw new Error(response.message || "Unable to update default address.");
+      }
 
-      await fetchAddresses();
+      toast.success(
+        response.message || "Default address updated successfully",
+      );
+
+      if (response.addresses) {
+        setAddresses(response.addresses);
+      } else {
+        setAddresses((previous) =>
+          previous.map((address) => ({
+            ...address,
+            isDefault: address.id === addressId,
+          })),
+        );
+      }
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -220,17 +300,19 @@ function AddressesContent() {
           : "Unable to update default address",
       );
     } finally {
+      settingDefaultRef.current = false;
       setSettingDefault(null);
     }
   };
 
-  // Delete address
+  // Delete address.
   const handleDeleteAddress = async () => {
-    if (!deleteAddress || deleting) return;
+    if (!deleteAddress || deletingRef.current) return;
+
+    deletingRef.current = true;
+    setDeleting(true);
 
     try {
-      setDeleting(true);
-
       const response = await apiRequest<AddressResponse>(
         `/addresses/${deleteAddress.id}`,
         {
@@ -238,23 +320,32 @@ function AddressesContent() {
         },
       );
 
+      if (!response.success) {
+        throw new Error(response.message || "Unable to delete address.");
+      }
+
       toast.success(response.message || "Address deleted successfully");
 
       setDeleteAddress(null);
 
-      await fetchAddresses();
+      if (response.addresses) {
+        setAddresses(response.addresses);
+      } else {
+        // Refresh because the backend may automatically select a new default.
+        await fetchAddresses();
+      }
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Unable to delete address",
       );
     } finally {
+      deletingRef.current = false;
       setDeleting(false);
     }
   };
 
   return (
     <main className="min-h-screen bg-stone-100">
-      {/* Header */}
       <header className="border-b border-gray-200 bg-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2">
@@ -278,7 +369,6 @@ function AddressesContent() {
       </header>
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        {/* Page heading */}
         <div className="mb-8 flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
           <div>
             <p className="text-sm font-semibold uppercase tracking-wide text-orange-600">
@@ -304,7 +394,6 @@ function AddressesContent() {
           </button>
         </div>
 
-        {/* Address count */}
         {!loading && (
           <div className="mb-6 flex items-center gap-3 rounded-2xl border border-orange-100 bg-orange-50 p-4">
             <div className="rounded-xl bg-white p-3 text-orange-600">
@@ -324,7 +413,6 @@ function AddressesContent() {
           </div>
         )}
 
-        {/* Loading */}
         {loading && (
           <div className="flex min-h-64 items-center justify-center rounded-2xl border border-gray-200 bg-white">
             <div className="text-center">
@@ -340,7 +428,6 @@ function AddressesContent() {
           </div>
         )}
 
-        {/* Empty state */}
         {!loading && addresses.length === 0 && (
           <div className="rounded-3xl border border-gray-200 bg-white px-6 py-16 text-center shadow-sm">
             <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-2xl bg-orange-50 text-orange-600">
@@ -367,7 +454,6 @@ function AddressesContent() {
           </div>
         )}
 
-        {/* Address cards */}
         {!loading && addresses.length > 0 && (
           <div className="grid gap-5 md:grid-cols-2">
             {addresses.map((address) => (
@@ -418,13 +504,11 @@ function AddressesContent() {
 
                   <div className="flex items-center gap-3">
                     <Phone size={17} className="shrink-0 text-orange-600" />
-
                     <p className="text-sm text-gray-700">{address.phone}</p>
                   </div>
 
                   <div className="flex items-center gap-3">
                     <UserRound size={17} className="shrink-0 text-orange-600" />
-
                     <p className="text-sm text-gray-700">{address.fullName}</p>
                   </div>
                 </div>
@@ -472,13 +556,20 @@ function AddressesContent() {
         )}
       </div>
 
-      {/* Add / Edit Address Modal */}
       {isFormOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="address-form-title"
+        >
           <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl bg-white shadow-2xl">
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-gray-100 bg-white px-6 py-5">
               <div>
-                <h2 className="text-xl font-bold text-gray-900">
+                <h2
+                  id="address-form-title"
+                  className="text-xl font-bold text-gray-900"
+                >
                   {editingAddress ? "Edit Address" : "Add New Address"}
                 </h2>
 
@@ -489,8 +580,9 @@ function AddressesContent() {
 
               <button
                 type="button"
-                onClick={() => setIsFormOpen(false)}
+                onClick={resetForm}
                 disabled={saving}
+                aria-label="Close address form"
                 className="rounded-xl p-2 text-gray-600 transition hover:bg-gray-100 hover:text-gray-900"
               >
                 <X size={22} />
@@ -499,7 +591,6 @@ function AddressesContent() {
 
             <form onSubmit={handleSubmit} className="space-y-5 p-6">
               <div className="grid gap-5 sm:grid-cols-2">
-                {/* Full name */}
                 <div className="sm:col-span-2">
                   <label htmlFor="fullName" className={labelClassName}>
                     Full Name *
@@ -511,14 +602,15 @@ function AddressesContent() {
                     type="text"
                     required
                     minLength={2}
+                    maxLength={100}
                     value={formData.fullName}
                     onChange={handleInputChange}
                     placeholder="Enter full name"
                     className={inputClassName}
+                    disabled={saving}
                   />
                 </div>
 
-                {/* Phone */}
                 <div className="sm:col-span-2">
                   <label htmlFor="phone" className={labelClassName}>
                     Phone Number *
@@ -530,14 +622,15 @@ function AddressesContent() {
                     type="tel"
                     required
                     minLength={10}
+                    maxLength={20}
                     value={formData.phone}
                     onChange={handleInputChange}
                     placeholder="Enter phone number"
                     className={inputClassName}
+                    disabled={saving}
                   />
                 </div>
 
-                {/* Address */}
                 <div className="sm:col-span-2">
                   <label htmlFor="addressLine" className={labelClassName}>
                     Address *
@@ -549,14 +642,15 @@ function AddressesContent() {
                     type="text"
                     required
                     minLength={5}
+                    maxLength={255}
                     value={formData.addressLine}
                     onChange={handleInputChange}
                     placeholder="House number, street, area, landmark"
                     className={inputClassName}
+                    disabled={saving}
                   />
                 </div>
 
-                {/* City */}
                 <div>
                   <label htmlFor="city" className={labelClassName}>
                     City *
@@ -572,10 +666,10 @@ function AddressesContent() {
                     onChange={handleInputChange}
                     placeholder="Enter city"
                     className={inputClassName}
+                    disabled={saving}
                   />
                 </div>
 
-                {/* State */}
                 <div>
                   <label htmlFor="state" className={labelClassName}>
                     State *
@@ -591,10 +685,10 @@ function AddressesContent() {
                     onChange={handleInputChange}
                     placeholder="Enter state"
                     className={inputClassName}
+                    disabled={saving}
                   />
                 </div>
 
-                {/* Postal code */}
                 <div>
                   <label htmlFor="postalCode" className={labelClassName}>
                     Postal Code *
@@ -606,14 +700,15 @@ function AddressesContent() {
                     type="text"
                     required
                     minLength={4}
+                    maxLength={12}
                     value={formData.postalCode}
                     onChange={handleInputChange}
                     placeholder="Enter postal code"
                     className={inputClassName}
+                    disabled={saving}
                   />
                 </div>
 
-                {/* Country */}
                 <div>
                   <label htmlFor="country" className={labelClassName}>
                     Country *
@@ -628,17 +723,18 @@ function AddressesContent() {
                     onChange={handleInputChange}
                     placeholder="Enter country"
                     className={inputClassName}
+                    disabled={saving}
                   />
                 </div>
               </div>
 
-              {/* Default address checkbox */}
               <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-orange-100 bg-orange-50 p-4">
                 <input
                   type="checkbox"
                   name="isDefault"
                   checked={formData.isDefault}
                   onChange={handleInputChange}
+                  disabled={saving}
                   className="mt-1 h-4 w-4 accent-orange-600"
                 />
 
@@ -653,11 +749,10 @@ function AddressesContent() {
                 </span>
               </label>
 
-              {/* Form actions */}
               <div className="flex flex-col-reverse gap-3 border-t border-gray-100 pt-5 sm:flex-row sm:justify-end">
                 <button
                   type="button"
-                  onClick={() => setIsFormOpen(false)}
+                  onClick={resetForm}
                   disabled={saving}
                   className="rounded-xl border border-gray-200 px-5 py-3 text-sm font-semibold text-gray-800 transition hover:bg-gray-50 disabled:opacity-50"
                 >
@@ -683,15 +778,22 @@ function AddressesContent() {
         </div>
       )}
 
-      {/* Delete confirmation modal */}
       {deleteAddress && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-address-title"
+        >
           <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-50 text-red-600">
               <Trash2 size={26} />
             </div>
 
-            <h2 className="mt-5 text-center text-xl font-bold text-gray-900">
+            <h2
+              id="delete-address-title"
+              className="mt-5 text-center text-xl font-bold text-gray-900"
+            >
               Delete Address?
             </h2>
 
@@ -717,10 +819,9 @@ function AddressesContent() {
                 type="button"
                 onClick={handleDeleteAddress}
                 disabled={deleting}
-                className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
               >
                 {deleting && <Loader2 size={16} className="animate-spin" />}
-
                 {deleting ? "Deleting..." : "Delete"}
               </button>
             </div>

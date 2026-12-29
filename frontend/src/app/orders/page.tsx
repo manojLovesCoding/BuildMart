@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ShoppingBag,
@@ -52,6 +52,26 @@ type FulfillmentType = "HOME_DELIVERY" | "STORE_PICKUP";
 type OrderFilter = "ALL" | "ACTIVE" | "COMPLETED" | "CANCELLED";
 
 const PAGE_SIZE = 20;
+
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const dateTimeFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
 
 interface Payment {
   id: string;
@@ -152,27 +172,12 @@ const EMPTY_PAGINATION: OrdersPagination = {
 };
 
 const formatCurrency = (amount: string | number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(amount));
+  currencyFormatter.format(Number(amount));
 
-const formatDate = (date: string) =>
-  new Date(date).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+const formatDate = (date: string) => dateFormatter.format(new Date(date));
 
 const formatDateTime = (date: string) =>
-  new Date(date).toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  dateTimeFormatter.format(new Date(date));
 
 const formatLabel = (value: string) =>
   value
@@ -240,37 +245,13 @@ function CustomerOrdersContent() {
   >({});
   const [loadingDetailsId, setLoadingDetailsId] = useState<string | null>(null);
 
-  const fetchOrders = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError("");
+  const detailsRequestRef = useRef<{
+    orderId: string;
+    controller: AbortController;
+  } | null>(null);
 
-      const query = new URLSearchParams({
-        page: String(page),
-        limit: String(PAGE_SIZE),
-        status: activeFilter,
-      });
-
-      const response = await apiRequest<OrdersResponse>(
-        `/orders?${query.toString()}`,
-      );
-
-      setOrders(response.orders || []);
-      setSummary(response.summary || EMPTY_SUMMARY);
-      setPagination(response.pagination || EMPTY_PAGINATION);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to load your orders.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [page, activeFilter]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadOrders = async () => {
+  const fetchOrders = useCallback(
+    async (signal?: AbortSignal) => {
       try {
         const query = new URLSearchParams({
           page: String(page),
@@ -280,68 +261,128 @@ function CustomerOrdersContent() {
 
         const response = await apiRequest<OrdersResponse>(
           `/orders?${query.toString()}`,
+          { signal },
         );
 
-        if (!cancelled) {
-          setOrders(response.orders || []);
-          setSummary(response.summary || EMPTY_SUMMARY);
-          setPagination(response.pagination || EMPTY_PAGINATION);
-          setError("");
-        }
+        if (signal?.aborted) return;
+
+        setOrders(response.orders || []);
+        setSummary(response.summary || EMPTY_SUMMARY);
+        setPagination(response.pagination || EMPTY_PAGINATION);
+        setError("");
       } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof Error ? err.message : "Unable to load your orders.",
-          );
-        }
+        if (signal?.aborted) return;
+
+        setError(
+          err instanceof Error ? err.message : "Unable to load your orders.",
+        );
       } finally {
-        if (!cancelled) {
+        if (!signal?.aborted) {
           setLoading(false);
         }
       }
-    };
+    },
+    [page, activeFilter],
+  );
 
-    void loadOrders();
+  useEffect(() => {
+    const controller = new AbortController();
+
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchOrders(controller.signal);
+      }
+    });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [page, activeFilter]);
+  }, [fetchOrders]);
+  useEffect(() => {
+    return () => {
+      detailsRequestRef.current?.controller.abort();
+    };
+  }, []);
+
+  const handleRefresh = () => {
+    setLoading(true);
+    setError("");
+    void fetchOrders();
+  };
+
+  const cancelDetailsRequest = () => {
+    detailsRequestRef.current?.controller.abort();
+    detailsRequestRef.current = null;
+    setLoadingDetailsId(null);
+  };
 
   const handleFilterChange = (filter: OrderFilter) => {
+    if (filter === activeFilter) return;
+
+    cancelDetailsRequest();
+    setExpandedOrderId(null);
+    setLoading(true);
+    setError("");
     setActiveFilter(filter);
     setPage(1);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage === page) return;
+
+    cancelDetailsRequest();
     setExpandedOrderId(null);
+    setLoading(true);
+    setError("");
+    setPage(nextPage);
   };
 
   const handleToggleDetails = async (orderId: string) => {
     if (expandedOrderId === orderId) {
+      cancelDetailsRequest();
       setExpandedOrderId(null);
       return;
     }
 
+    cancelDetailsRequest();
     setExpandedOrderId(orderId);
 
     if (orderDetails[orderId]) return;
+
+    const controller = new AbortController();
+
+    detailsRequestRef.current = {
+      orderId,
+      controller,
+    };
 
     try {
       setLoadingDetailsId(orderId);
 
       const response = await apiRequest<OrderDetailsResponse>(
         `/orders/${orderId}`,
+        { signal: controller.signal },
       );
+
+      if (controller.signal.aborted) return;
 
       setOrderDetails((previous) => ({
         ...previous,
         [orderId]: response.order,
       }));
     } catch (err) {
+      if (controller.signal.aborted) return;
+
       toast.error(
         err instanceof Error ? err.message : "Unable to load order details.",
       );
+
       setExpandedOrderId(null);
     } finally {
-      setLoadingDetailsId(null);
+      if (!controller.signal.aborted) {
+        detailsRequestRef.current = null;
+        setLoadingDetailsId(null);
+      }
     }
   };
 
@@ -404,7 +445,7 @@ function CustomerOrdersContent() {
 
             <button
               type="button"
-              onClick={() => void fetchOrders()}
+              onClick={handleRefresh}
               disabled={loading}
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm font-semibold text-gray-700 transition hover:border-orange-200 hover:text-orange-600 disabled:cursor-not-allowed disabled:opacity-60"
             >
@@ -517,7 +558,7 @@ function CustomerOrdersContent() {
 
             <button
               type="button"
-              onClick={() => void fetchOrders()}
+              onClick={handleRefresh}
               className="mt-6 rounded-xl bg-orange-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-orange-700"
             >
               Try Again
@@ -923,10 +964,7 @@ function CustomerOrdersContent() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setExpandedOrderId(null);
-                  setPage((current) => Math.max(1, current - 1));
-                }}
+                onClick={() => handlePageChange(Math.max(1, page - 1))}
                 disabled={!pagination.hasPreviousPage || loading}
                 className="inline-flex items-center gap-2 rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:border-orange-200 hover:text-orange-600 disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -936,10 +974,7 @@ function CustomerOrdersContent() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setExpandedOrderId(null);
-                  setPage((current) => current + 1);
-                }}
+                onClick={() => handlePageChange(page + 1)}
                 disabled={!pagination.hasNextPage || loading}
                 className="inline-flex items-center gap-2 rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:border-orange-200 hover:text-orange-600 disabled:cursor-not-allowed disabled:opacity-40"
               >

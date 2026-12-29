@@ -1,4 +1,3 @@
-
 "use client";
 
 import {
@@ -41,17 +40,12 @@ interface AuthContextType {
   }) => Promise<User>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
+  updateUser: (user: User) => void;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(
-  undefined,
-);
+const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export function AuthProvider({
-  children,
-}: {
-  children: ReactNode;
-}) {
+export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -66,6 +60,10 @@ export function AuthProvider({
     } catch {
       setUser(null);
     }
+  }, []);
+
+  const updateUser = useCallback((updatedUser: User): void => {
+    setUser(updatedUser);
   }, []);
 
   useEffect(() => {
@@ -89,17 +87,11 @@ export function AuthProvider({
   }, [refreshUser]);
 
   const login = useCallback(
-    async (
-      email: string,
-      password: string,
-    ): Promise<User> => {
-      const response = await apiRequest<AuthResponse>(
-        "/auth/login",
-        {
-          method: "POST",
-          body: JSON.stringify({ email, password }),
-        },
-      );
+    async (email: string, password: string): Promise<User> => {
+      const response = await apiRequest<AuthResponse>("/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+      });
 
       setUser(response.user);
       return response.user;
@@ -114,13 +106,10 @@ export function AuthProvider({
       password: string;
       phone?: string;
     }): Promise<User> => {
-      const response = await apiRequest<AuthResponse>(
-        "/auth/register",
-        {
-          method: "POST",
-          body: JSON.stringify(data),
-        },
-      );
+      const response = await apiRequest<AuthResponse>("/auth/register", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
 
       return response.user;
     },
@@ -143,14 +132,13 @@ export function AuthProvider({
       register,
       logout,
       refreshUser,
+      updateUser,
     }),
-    [user, loading, login, register, logout, refreshUser],
+    [user, loading, login, register, logout, refreshUser, updateUser],
   );
 
   return (
-    <AuthContext.Provider value={contextValue}>
-      {children}
-    </AuthContext.Provider>
+    <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>
   );
 }
 

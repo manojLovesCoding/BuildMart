@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -174,64 +174,79 @@ interface VerifyPaymentResponse {
   };
 }
 
-const formatCurrency = (amount: number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+const INR_FORMATTER = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const formatCurrency = (amount: number) => INR_FORMATTER.format(amount);
 
 const roundMoney = (amount: number) =>
   Math.round((amount + Number.EPSILON) * 100) / 100;
 
-const loadRazorpayScript = (): Promise<boolean> => {
-  return new Promise((resolve) => {
-    if (window.Razorpay) {
-      resolve(true);
-      return;
-    }
+// Share one Razorpay script-loading promise across checkout attempts.
+let razorpayScriptPromise: Promise<boolean> | null = null;
 
+const loadRazorpayScript = (): Promise<boolean> => {
+  if (typeof window === "undefined") {
+    return Promise.resolve(false);
+  }
+
+  if (window.Razorpay) {
+    return Promise.resolve(true);
+  }
+
+  if (razorpayScriptPromise) {
+    return razorpayScriptPromise;
+  }
+
+  razorpayScriptPromise = new Promise<boolean>((resolve) => {
     const scriptUrl = "https://checkout.razorpay.com/v1/checkout.js";
 
     const existingScript = document.querySelector<HTMLScriptElement>(
       `script[src="${scriptUrl}"]`,
     );
 
-    if (existingScript) {
-      const checkLoaded = () => {
-        resolve(Boolean(window.Razorpay));
-      };
+    const script = existingScript ?? document.createElement("script");
 
-      existingScript.addEventListener("load", checkLoaded, {
-        once: true,
-      });
+    const handleLoad = () => {
+      const loaded = Boolean(window.Razorpay);
 
-      existingScript.addEventListener("error", () => resolve(false), {
-        once: true,
-      });
+      if (!loaded) {
+        razorpayScriptPromise = null;
+      }
 
-      return;
-    }
-
-    const script = document.createElement("script");
-
-    script.src = scriptUrl;
-    script.async = true;
-
-    script.onload = () => {
-      resolve(Boolean(window.Razorpay));
+      resolve(loaded);
     };
 
-    script.onerror = () => {
+    const handleError = () => {
+      razorpayScriptPromise = null;
+
+      if (!existingScript) {
+        script.remove();
+      }
+
       resolve(false);
     };
 
-    document.body.appendChild(script);
+    script.addEventListener("load", handleLoad, { once: true });
+    script.addEventListener("error", handleError, { once: true });
+
+    if (!existingScript) {
+      script.src = scriptUrl;
+      script.async = true;
+      document.body.appendChild(script);
+    }
   });
+
+  return razorpayScriptPromise;
 };
 
 function CheckoutContent() {
   const router = useRouter();
+
+  const submittingRef = useRef(false);
 
   const [cart, setCart] = useState<Cart | null>(null);
   const [addresses, setAddresses] = useState<Address[]>([]);
@@ -248,19 +263,26 @@ function CheckoutContent() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
+  // Load checkout data and cancel requests when the page unmounts.
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
 
     const loadCheckoutData = async () => {
       try {
         const [cartResponse, addressResponse, settingsResponse] =
           await Promise.all([
-            apiRequest<CartResponse>("/cart"),
-            apiRequest<AddressResponse>("/addresses"),
-            apiRequest<CheckoutSettingsResponse>("/checkout/settings"),
+            apiRequest<CartResponse>("/cart", {
+              signal: controller.signal,
+            }),
+            apiRequest<AddressResponse>("/addresses", {
+              signal: controller.signal,
+            }),
+            apiRequest<CheckoutSettingsResponse>("/checkout/settings", {
+              signal: controller.signal,
+            }),
           ]);
 
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
 
         if (!settingsResponse.success || !settingsResponse.settings) {
           throw new Error("Unable to load store checkout settings.");
@@ -287,15 +309,15 @@ function CheckoutContent() {
           setFulfillmentType("STORE_PICKUP");
         }
       } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load checkout information.",
-          );
-        }
+        if (controller.signal.aborted) return;
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load checkout information.",
+        );
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
@@ -304,16 +326,13 @@ function CheckoutContent() {
     void loadCheckoutData();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, []);
 
   const subtotal = Number(cart?.subtotal ?? 0);
 
-  const taxAmount = useMemo(
-    () => roundMoney(subtotal * ((settings?.gstRate ?? 0) / 100)),
-    [subtotal, settings?.gstRate],
-  );
+  const taxAmount = roundMoney(subtotal * ((settings?.gstRate ?? 0) / 100));
 
   const deliveryCharge =
     fulfillmentType === "HOME_DELIVERY"
@@ -342,6 +361,8 @@ function CheckoutContent() {
       : settings.allowStorePickup);
 
   const handlePlaceOrder = async () => {
+    if (submittingRef.current) return;
+
     if (!cart || cart.items.length === 0) {
       toast.error("Your cart is empty.");
       router.push("/cart");
@@ -376,6 +397,7 @@ function CheckoutContent() {
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     setError("");
 
@@ -462,15 +484,17 @@ function CheckoutContent() {
                 ? verificationError.message
                 : "Payment verification failed.";
 
-            toast.error(message);
             setError(message);
+            toast.error(message);
           } finally {
+            submittingRef.current = false;
             setSubmitting(false);
           }
         },
 
         modal: {
           ondismiss: () => {
+            submittingRef.current = false;
             setSubmitting(false);
 
             toast.info("Payment was not completed. You can retry checkout.");
@@ -498,6 +522,8 @@ function CheckoutContent() {
 
       setError(message);
       toast.error(message);
+
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -685,6 +711,7 @@ function CheckoutContent() {
                   <button
                     type="button"
                     onClick={() => setFulfillmentType("HOME_DELIVERY")}
+                    aria-pressed={fulfillmentType === "HOME_DELIVERY"}
                     className={`rounded-xl border-2 p-4 text-left transition ${
                       fulfillmentType === "HOME_DELIVERY"
                         ? "border-orange-600 bg-orange-50"
@@ -719,6 +746,7 @@ function CheckoutContent() {
                   <button
                     type="button"
                     onClick={() => setFulfillmentType("STORE_PICKUP")}
+                    aria-pressed={fulfillmentType === "STORE_PICKUP"}
                     className={`rounded-xl border-2 p-4 text-left transition ${
                       fulfillmentType === "STORE_PICKUP"
                         ? "border-orange-600 bg-orange-50"
@@ -797,6 +825,7 @@ function CheckoutContent() {
                           type="button"
                           key={address.id}
                           onClick={() => setSelectedAddressId(address.id)}
+                          aria-pressed={selectedAddressId === address.id}
                           className={`w-full rounded-xl border-2 p-4 text-left transition ${
                             selectedAddressId === address.id
                               ? "border-orange-600 bg-orange-50"
@@ -893,6 +922,7 @@ function CheckoutContent() {
                 <button
                   type="button"
                   onClick={() => setPaymentMethod("COD")}
+                  aria-pressed={paymentMethod === "COD"}
                   className={`flex w-full items-center gap-4 rounded-xl border-2 p-4 text-left transition ${
                     paymentMethod === "COD"
                       ? "border-orange-600 bg-orange-50"
@@ -922,6 +952,7 @@ function CheckoutContent() {
                 <button
                   type="button"
                   onClick={() => setPaymentMethod("ONLINE")}
+                  aria-pressed={paymentMethod === "ONLINE"}
                   className={`flex w-full items-center gap-4 rounded-xl border-2 p-4 text-left transition ${
                     paymentMethod === "ONLINE"
                       ? "border-orange-600 bg-orange-50"
@@ -1013,7 +1044,7 @@ function CheckoutContent() {
                           alt={item.product.name}
                           width={56}
                           height={56}
-                          unoptimized
+                          sizes="56px"
                           className="h-full w-full object-contain p-1"
                         />
                       ) : (

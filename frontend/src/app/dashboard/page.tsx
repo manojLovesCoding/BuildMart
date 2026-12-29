@@ -1,6 +1,7 @@
+
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "react-toastify";
@@ -14,50 +15,64 @@ import {
   ShoppingCart,
   ShieldCheck,
 } from "lucide-react";
+
 import ProtectedRoute from "@/components/auth/ProtectedRoute";
 import { useAuth } from "@/context/AuthContext";
+
+const dashboardCards = [
+  {
+    title: "My Orders",
+    description: "View and track your purchases.",
+    icon: Package,
+    href: "/orders",
+    status: "View orders",
+  },
+  {
+    title: "My Addresses",
+    description: "Manage your delivery addresses.",
+    icon: MapPin,
+    href: "/addresses",
+    status: "Manage",
+  },
+  {
+    title: "My Profile",
+    description: "Manage your personal information.",
+    icon: UserRound,
+    href: "/profile",
+    status: "View profile",
+  },
+];
 
 function CustomerDashboardContent() {
   const { user, logout } = useAuth();
   const router = useRouter();
+
   const [loggingOut, setLoggingOut] = useState(false);
+  const logoutInProgressRef = useRef(false);
 
   const handleLogout = async () => {
+    if (logoutInProgressRef.current) return;
+
+    logoutInProgressRef.current = true;
+
     try {
       setLoggingOut(true);
+
       await logout();
+
       toast.success("You have been logged out successfully.");
       router.replace("/login");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to log out");
+      toast.error(
+        error instanceof Error ? error.message : "Unable to log out",
+      );
     } finally {
+      logoutInProgressRef.current = false;
       setLoggingOut(false);
     }
   };
 
-  const dashboardCards = [
-    {
-  title: "My Orders",
-  description: "View and track your purchases.",
-  icon: Package,
-  href: "/orders",
-  status: "View orders",
-},
-    {
-      title: "My Addresses",
-      description: "Manage your delivery addresses.",
-      icon: MapPin,
-      href: "/addresses",
-      status: "Manage",
-    },
-    {
-      title: "My Profile",
-      description: "Manage your personal information.",
-      icon: UserRound,
-      href: "/profile",
-      status: "View profile",
-    },
-  ];
+  const isActive = user?.isActive !== false;
 
   return (
     <main className="min-h-screen bg-stone-100">
@@ -79,6 +94,7 @@ function CustomerDashboardContent() {
               <p className="text-sm font-semibold text-gray-900">
                 {user?.name}
               </p>
+
               <p className="text-xs text-gray-500">Customer account</p>
             </div>
 
@@ -86,9 +102,11 @@ function CustomerDashboardContent() {
               type="button"
               onClick={handleLogout}
               disabled={loggingOut}
-              className="inline-flex items-center gap-2 rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-60"
+              aria-label={loggingOut ? "Logging out" : "Log out"}
+              className="inline-flex items-center gap-2 rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <LogOut size={17} />
+
               <span>{loggingOut ? "Logging out..." : "Logout"}</span>
             </button>
           </div>
@@ -150,7 +168,10 @@ function CustomerDashboardContent() {
                 </div>
 
                 <div>
-                  <h3 className="font-bold text-gray-900">Personal details</h3>
+                  <h3 className="font-bold text-gray-900">
+                    Personal details
+                  </h3>
+
                   <p className="text-xs text-gray-500">
                     Your registered information
                   </p>
@@ -160,7 +181,9 @@ function CustomerDashboardContent() {
               <div className="mt-6 space-y-4">
                 <div>
                   <p className="text-xs text-gray-400">Full name</p>
-                  <p className="mt-1 font-medium text-gray-800">{user?.name}</p>
+                  <p className="mt-1 font-medium text-gray-800">
+                    {user?.name}
+                  </p>
                 </div>
 
                 <div>
@@ -187,7 +210,10 @@ function CustomerDashboardContent() {
                 </div>
 
                 <div>
-                  <h3 className="font-bold text-gray-900">Account status</h3>
+                  <h3 className="font-bold text-gray-900">
+                    Account status
+                  </h3>
+
                   <p className="text-xs text-gray-500">
                     Your account access details
                   </p>
@@ -204,9 +230,21 @@ function CustomerDashboardContent() {
 
                 <div>
                   <p className="text-xs text-gray-400">Account status</p>
-                  <span className="mt-2 inline-flex items-center gap-2 rounded-full bg-green-50 px-3 py-1 text-xs font-semibold text-green-700">
-                    <span className="h-2 w-2 rounded-full bg-green-500" />
-                    Active
+
+                  <span
+                    className={`mt-2 inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ${
+                      isActive
+                        ? "bg-green-50 text-green-700"
+                        : "bg-red-50 text-red-700"
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        isActive ? "bg-green-500" : "bg-red-500"
+                      }`}
+                    />
+
+                    {isActive ? "Active" : "Inactive"}
                   </span>
                 </div>
               </div>
@@ -228,57 +266,39 @@ function CustomerDashboardContent() {
             {dashboardCards.map((card) => {
               const Icon = card.icon;
 
-              const cardContent = (
-                <>
-                  <div className="flex items-center justify-between">
-                    <div className="rounded-xl bg-orange-50 p-3 text-orange-600 transition group-hover:bg-orange-100">
-                      <Icon size={23} />
-                    </div>
-
-                    <span
-                      className={`rounded-full px-3 py-1 text-xs font-medium ${
-                        card.href
-                          ? "bg-orange-50 text-orange-700"
-                          : "bg-gray-100 text-gray-500"
-                      }`}
-                    >
-                      {card.status}
-                    </span>
-                  </div>
-
-                  <h3 className="mt-5 font-bold text-gray-900">{card.title}</h3>
-
-                  <p className="mt-2 text-sm text-gray-500">
-                    {card.description}
-                  </p>
-
-                  {card.href && (
-                    <div className="mt-5 flex items-center gap-2 text-sm font-semibold text-orange-600">
-                      Open
-                      <ArrowRight
-                        size={16}
-                        className="transition-transform group-hover:translate-x-1"
-                      />
-                    </div>
-                  )}
-                </>
-              );
-
-              return card.href ? (
+              return (
                 <Link
                   key={card.title}
                   href={card.href}
                   className="group rounded-2xl border border-gray-200 bg-white p-6 shadow-sm transition duration-200 hover:-translate-y-1 hover:border-orange-200 hover:shadow-md"
                 >
-                  {cardContent}
+                  <div className="flex items-center justify-between">
+                    <div className="rounded-xl bg-orange-50 p-3 text-orange-600 transition group-hover:bg-orange-100">
+                      <Icon size={23} />
+                    </div>
+
+                    <span className="rounded-full bg-orange-50 px-3 py-1 text-xs font-medium text-orange-700">
+                      {card.status}
+                    </span>
+                  </div>
+
+                  <h3 className="mt-5 font-bold text-gray-900">
+                    {card.title}
+                  </h3>
+
+                  <p className="mt-2 text-sm text-gray-500">
+                    {card.description}
+                  </p>
+
+                  <div className="mt-5 flex items-center gap-2 text-sm font-semibold text-orange-600">
+                    Open
+
+                    <ArrowRight
+                      size={16}
+                      className="transition-transform group-hover:translate-x-1"
+                    />
+                  </div>
                 </Link>
-              ) : (
-                <div
-                  key={card.title}
-                  className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm"
-                >
-                  {cardContent}
-                </div>
               );
             })}
           </div>

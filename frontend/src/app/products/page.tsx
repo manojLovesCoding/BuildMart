@@ -1,4 +1,3 @@
-
 "use client";
 
 import { Suspense, useEffect, useState } from "react";
@@ -74,12 +73,14 @@ type ProductResponse = {
   };
 };
 
+const priceFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
 const formatPrice = (price: string | number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(price));
+  priceFormatter.format(Number(price));
 
 function ProductsContent() {
   const searchParams = useSearchParams();
@@ -93,12 +94,19 @@ function ProductsContent() {
 
   const [search, setSearch] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
+
   const [category, setCategory] = useState(
     () => searchParams.get("category") || "",
   );
+
   const [pricingType, setPricingType] = useState("");
+
+  // Keep draft price values separate from applied API filters.
+  const [draftMinPrice, setDraftMinPrice] = useState("");
+  const [draftMaxPrice, setDraftMaxPrice] = useState("");
   const [minPrice, setMinPrice] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
+
   const [sort, setSort] = useState("newest");
   const [page, setPage] = useState(1);
   const [retryCount, setRetryCount] = useState(0);
@@ -112,23 +120,25 @@ function ProductsContent() {
     hasPreviousPage: false,
   });
 
-  // Load categories
+  // Load categories once and cancel the request when unmounted.
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
 
     const loadCategories = async () => {
       try {
-        const response = await apiRequest<CategoryResponse>("/categories");
+        const response = await apiRequest<CategoryResponse>("/categories", {
+          signal: controller.signal,
+        });
 
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setCategories(response.categories || []);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           console.error("Category loading error:", err);
         }
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setCategoryLoading(false);
         }
       }
@@ -137,20 +147,15 @@ function ProductsContent() {
     void loadCategories();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, []);
 
-  // Load products whenever filters or page change
+  // Fetch products when applied filters or pagination change.
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
 
     const fetchProducts = async () => {
-      // Defer the loading-state update until after the effect runs.
-      await Promise.resolve();
-
-      if (cancelled) return;
-
       setLoading(true);
       setError("");
 
@@ -172,14 +177,17 @@ function ProductsContent() {
       try {
         const response = await apiRequest<ProductResponse>(
           `/products?${params.toString()}`,
+          {
+            signal: controller.signal,
+          },
         );
 
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
 
         setProducts(response.products || []);
         setPagination(response.pagination);
       } catch (err) {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
 
         setProducts([]);
         setError(
@@ -188,7 +196,7 @@ function ProductsContent() {
             : "Unable to load products. Please try again.",
         );
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
@@ -197,7 +205,7 @@ function ProductsContent() {
     void fetchProducts();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [
     appliedSearch,
@@ -216,13 +224,23 @@ function ProductsContent() {
     setAppliedSearch(search);
   };
 
+  const applyPriceFilter = () => {
+    setMinPrice(draftMinPrice);
+    setMaxPrice(draftMaxPrice);
+    setPage(1);
+  };
+
   const clearFilters = () => {
     setSearch("");
     setAppliedSearch("");
     setCategory("");
     setPricingType("");
+
+    setDraftMinPrice("");
+    setDraftMaxPrice("");
     setMinPrice("");
     setMaxPrice("");
+
     setSort("newest");
     setPage(1);
   };
@@ -421,21 +439,21 @@ function ProductsContent() {
                   type="number"
                   min="0"
                   placeholder="Min ₹"
-                  value={minPrice}
-                  onChange={(event) => setMinPrice(event.target.value)}
+                  value={draftMinPrice}
+                  onChange={(event) => setDraftMinPrice(event.target.value)}
                   className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm text-stone-900 outline-none placeholder:text-stone-400 focus:border-orange-500"
                 />
                 <input
                   type="number"
                   min="0"
                   placeholder="Max ₹"
-                  value={maxPrice}
-                  onChange={(event) => setMaxPrice(event.target.value)}
+                  value={draftMaxPrice}
+                  onChange={(event) => setDraftMaxPrice(event.target.value)}
                   className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm text-stone-900 outline-none placeholder:text-stone-400 focus:border-orange-500"
                 />
               </div>
               <button
-                onClick={() => setPage(1)}
+                onClick={applyPriceFilter}
                 className="mt-3 w-full rounded-lg border border-orange-600 py-2 text-sm font-bold text-orange-600 transition hover:bg-orange-50"
               >
                 Apply Price
@@ -490,6 +508,7 @@ function ProductsContent() {
                         setAppliedSearch("");
                         setPage(1);
                       }}
+                      aria-label="Remove search filter"
                     >
                       <X size={13} />
                     </button>
@@ -560,6 +579,7 @@ function ProductsContent() {
                     const image = product.images?.[0];
                     const quantity = Number(product.inventory?.quantity ?? 0);
                     const inStock = quantity > 0;
+                    const unit = product.unit.replace("_", " ").toLowerCase();
 
                     return (
                       <article
@@ -576,7 +596,6 @@ function ProductsContent() {
                                 src={image.imageUrl}
                                 alt={image.altText || product.name}
                                 fill
-                                unoptimized
                                 sizes="(max-width: 640px) 100vw, (max-width: 1280px) 50vw, 33vw"
                                 className="object-cover transition duration-500 group-hover:scale-105"
                               />
@@ -619,9 +638,7 @@ function ProductsContent() {
                                   {formatPrice(product.price)}
                                 </p>
                                 <p className="mt-1 text-xs text-stone-500">
-                                  {product.pricingType === "AREA"
-                                    ? `Per ${product.unit.replace("_", " ").toLowerCase()}`
-                                    : `Per ${product.unit.replace("_", " ").toLowerCase()}`}
+                                  Per {unit}
                                 </p>
                               </div>
 
@@ -688,13 +705,8 @@ export default function ProductsPage() {
       fallback={
         <main className="flex min-h-screen items-center justify-center bg-stone-50">
           <div className="flex flex-col items-center">
-            <LoaderCircle
-              size={34}
-              className="animate-spin text-orange-600"
-            />
-            <p className="mt-3 text-sm text-stone-500">
-              Loading products...
-            </p>
+            <LoaderCircle size={34} className="animate-spin text-orange-600" />
+            <p className="mt-3 text-sm text-stone-500">Loading products...</p>
           </div>
         </main>
       }

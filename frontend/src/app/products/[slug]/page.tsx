@@ -75,12 +75,13 @@ type CartMessage = {
   text: string;
 };
 
-const formatPrice = (price: number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(price);
+const priceFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const formatPrice = (price: number) => priceFormatter.format(price);
 
 const unitLabel = (unit: string) => unit.replaceAll("_", " ").toLowerCase();
 
@@ -99,21 +100,26 @@ export default function ProductDetailsPage() {
 
   const [addingToCart, setAddingToCart] = useState(false);
   const [cartMessage, setCartMessage] = useState<CartMessage | null>(null);
-
   const [cartUpdated, setCartUpdated] = useState(false);
 
+  // Load product details and cancel outdated requests.
   useEffect(() => {
-    if (!slug) return;
-
-    let cancelled = false;
+    const controller = new AbortController();
 
     const fetchProduct = async () => {
+      setLoading(true);
+      setError("");
+      setProduct(null);
+
       try {
         const response = await apiRequest<ProductResponse>(
           `/products/${encodeURIComponent(slug)}`,
+          {
+            signal: controller.signal,
+          },
         );
 
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
 
         setProduct(response.product);
         setSelectedImage(0);
@@ -122,9 +128,8 @@ export default function ProductDetailsPage() {
         setHeight("");
         setCartMessage(null);
         setCartUpdated(false);
-        setError("");
       } catch (err) {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
 
         setError(
           err instanceof Error
@@ -132,16 +137,16 @@ export default function ProductDetailsPage() {
             : "Unable to load product details.",
         );
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
     };
 
-    fetchProduct();
+    void fetchProduct();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [slug]);
 
@@ -180,8 +185,10 @@ export default function ProductDetailsPage() {
   const image = images[selectedImage];
 
   const price = Number(product.price);
+  const validPrice = Number.isFinite(price) && price >= 0;
+
   const stock = Number(product.inventory?.quantity ?? 0);
-  const inStock = stock > 0;
+  const inStock = Number.isFinite(stock) && stock > 0;
 
   const widthValue = Number(width);
   const heightValue = Number(height);
@@ -194,21 +201,35 @@ export default function ProductDetailsPage() {
     widthValue > 0 &&
     heightValue > 0;
 
-  const area = validDimensions ? (widthValue * heightValue) / 144 : 0;
+  const calculatedArea = validDimensions ? (widthValue * heightValue) / 144 : 0;
+
+  const area = Number.isFinite(calculatedArea) ? calculatedArea : 0;
 
   const areaQuantity = area * quantity;
 
-  const totalPrice =
-    product.pricingType === "AREA" ? areaQuantity * price : quantity * price;
+  const totalPrice = validPrice
+    ? product.pricingType === "AREA"
+      ? areaQuantity * price
+      : quantity * price
+    : 0;
+
+  const validTotalPrice = Number.isFinite(totalPrice) && totalPrice >= 0;
 
   const hasEnoughStock =
-    product.pricingType === "AREA" ? areaQuantity <= stock : quantity <= stock;
+    product.pricingType === "AREA"
+      ? Number.isFinite(areaQuantity) &&
+        areaQuantity > 0 &&
+        areaQuantity <= stock
+      : quantity <= stock;
 
   const canAddToCart =
     inStock &&
+    validPrice &&
+    validTotalPrice &&
     quantity > 0 &&
     hasEnoughStock &&
-    (product.pricingType !== "AREA" || validDimensions);
+    (product.pricingType !== "AREA" ||
+      (validDimensions && area > 0 && Number.isFinite(areaQuantity)));
 
   const decreaseQuantity = () => {
     setQuantity((current) => Math.max(1, current - 1));
@@ -339,8 +360,7 @@ export default function ProductDetailsPage() {
                   src={image.imageUrl}
                   alt={image.altText || product.name}
                   fill
-                  priority
-                  unoptimized
+                  priority={selectedImage === 0}
                   sizes="(max-width: 1024px) 100vw, 50vw"
                   className="object-contain p-5"
                 />
@@ -386,6 +406,8 @@ export default function ProductDetailsPage() {
                   <button
                     key={item.id}
                     onClick={() => setSelectedImage(index)}
+                    aria-label={`View product image ${index + 1}`}
+                    aria-pressed={selectedImage === index}
                     className={`relative h-20 w-20 overflow-hidden rounded-xl border-2 bg-white ${
                       selectedImage === index
                         ? "border-orange-600"
@@ -396,7 +418,6 @@ export default function ProductDetailsPage() {
                       src={item.imageUrl}
                       alt={item.altText || product.name}
                       fill
-                      unoptimized
                       sizes="80px"
                       className="object-cover"
                     />
@@ -662,6 +683,12 @@ export default function ProductDetailsPage() {
                 </p>
               )}
 
+              {!validPrice && (
+                <p className="mt-3 text-sm font-medium text-red-600">
+                  Product pricing is currently unavailable.
+                </p>
+              )}
+
               {/* Add to Cart */}
               <button
                 disabled={!canAddToCart || addingToCart}
@@ -678,11 +705,13 @@ export default function ProductDetailsPage() {
                     <ShoppingCart size={19} />
                     {!inStock
                       ? "Out of Stock"
-                      : !validDimensions && product.pricingType === "AREA"
-                        ? "Enter Dimensions"
-                        : !hasEnoughStock
-                          ? "Insufficient Stock"
-                          : "Add to Cart"}
+                      : !validPrice
+                        ? "Price Unavailable"
+                        : !validDimensions && product.pricingType === "AREA"
+                          ? "Enter Dimensions"
+                          : !hasEnoughStock
+                            ? "Insufficient Stock"
+                            : "Add to Cart"}
                   </>
                 )}
               </button>
