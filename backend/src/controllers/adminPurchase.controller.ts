@@ -27,121 +27,118 @@ type PurchaseSort =
   | "PURCHASE_NUMBER_ASC"
   | "PURCHASE_NUMBER_DESC";
 
+type Pagination = {
+  page: number;
+  limit: number;
+  skip: number;
+};
+
 type PurchaseItemInput = {
   productId: string;
   quantity: Prisma.Decimal;
   unitPrice: Prisma.Decimal;
-  totalPrice: Prisma.Decimal;
 };
 
-const DEFAULT_PAGE = 1;
-const DEFAULT_LIMIT = 10;
 const MAX_PAGE = 100000;
 const MAX_LIMIT = 100;
 const MAX_SEARCH_LENGTH = 100;
+const MAX_PURCHASE_AMOUNT = new Prisma.Decimal("9999999999.99");
 
-const getParam = (value: unknown, fieldName: string): string => {
-  if (typeof value !== "string" || !value.trim()) {
-    throw new AdminPurchaseError(`${fieldName} is required.`);
-  }
+const getQueryString = (value: unknown): string =>
+  typeof value === "string" ? value.trim() : "";
 
-  return value.trim();
-};
+const getPagination = (req: Request): Pagination => {
+  const rawPage = req.query.page;
+  const rawLimit = req.query.limit;
 
-const getQueryString = (
-  value: unknown,
-  fieldName: string,
-  fallback = "",
-): string => {
-  if (value === undefined) {
-    return fallback;
-  }
+  const pageValue = rawPage === undefined ? 1 : Number(rawPage);
 
-  if (typeof value !== "string") {
-    throw new AdminPurchaseError(`Invalid ${fieldName} parameter.`);
-  }
+  const limitValue = rawLimit === undefined ? 10 : Number(rawLimit);
 
-  return value.trim();
-};
-
-const getPagination = (req: Request) => {
-  const rawPage = getQueryString(req.query.page, "page");
-  const rawLimit = getQueryString(req.query.limit, "limit");
-
-  const page = rawPage === "" ? DEFAULT_PAGE : Number(rawPage);
-
-  const limit = rawLimit === "" ? DEFAULT_LIMIT : Number(rawLimit);
-
-  if (
-    !/^\d+$/.test(rawPage || String(DEFAULT_PAGE)) ||
-    !Number.isSafeInteger(page) ||
-    page < 1 ||
-    page > MAX_PAGE
-  ) {
-    throw new AdminPurchaseError(
-      `Page must be an integer between 1 and ${MAX_PAGE}.`,
-    );
+  if (!Number.isInteger(pageValue) || pageValue < 1 || pageValue > MAX_PAGE) {
+    throw new AdminPurchaseError("Invalid page number.");
   }
 
   if (
-    !/^\d+$/.test(rawLimit || String(DEFAULT_LIMIT)) ||
-    !Number.isSafeInteger(limit) ||
-    limit < 1 ||
-    limit > MAX_LIMIT
+    !Number.isInteger(limitValue) ||
+    limitValue < 1 ||
+    limitValue > MAX_LIMIT
   ) {
-    throw new AdminPurchaseError(
-      `Limit must be an integer between 1 and ${MAX_LIMIT}.`,
-    );
+    throw new AdminPurchaseError(`Limit must be between 1 and ${MAX_LIMIT}.`);
   }
-
-  return { page, limit };
-};
-
-const getPageDetails = (
-  total: number,
-  requestedPage: number,
-  limit: number,
-) => {
-  const totalPages = Math.ceil(total / limit);
-  const page = Math.min(requestedPage, Math.max(totalPages, 1));
 
   return {
-    page,
-    limit,
-    total,
-    totalPages,
-    hasNextPage: page < totalPages,
-    hasPreviousPage: page > 1,
-    skip: (page - 1) * limit,
+    page: pageValue,
+    limit: limitValue,
+    skip: (pageValue - 1) * limitValue,
   };
+};
+
+const getPaginationResponse = (page: number, limit: number, total: number) => ({
+  page,
+  limit,
+  total,
+  totalPages: Math.ceil(total / limit),
+});
+
+const getPurchaseOrderBy = (
+  sort: PurchaseSort,
+): Prisma.PurchaseOrderByWithRelationInput[] => {
+  switch (sort) {
+    case "OLDEST":
+      return [{ createdAt: "asc" }, { id: "asc" }];
+
+    case "AMOUNT_ASC":
+      return [{ totalAmount: "asc" }, { id: "asc" }];
+
+    case "AMOUNT_DESC":
+      return [{ totalAmount: "desc" }, { id: "desc" }];
+
+    case "PURCHASE_NUMBER_ASC":
+      return [{ purchaseNumber: "asc" }, { id: "asc" }];
+
+    case "PURCHASE_NUMBER_DESC":
+      return [{ purchaseNumber: "desc" }, { id: "desc" }];
+
+    case "NEWEST":
+    default:
+      return [{ createdAt: "desc" }, { id: "desc" }];
+  }
 };
 
 const getDecimal = (
   value: unknown,
   fieldName: string,
-  decimalPlaces: number,
-  allowZero = false,
+  options: {
+    allowZero?: boolean;
+    decimalPlaces?: number;
+  } = {},
 ): Prisma.Decimal => {
-  if (
-    (typeof value !== "number" && typeof value !== "string") ||
-    (typeof value === "string" && value.trim().length === 0)
-  ) {
+  const { allowZero = false, decimalPlaces = 2 } = options;
+
+  if (typeof value !== "number" && typeof value !== "string") {
     throw new AdminPurchaseError(`${fieldName} must be a valid number.`);
   }
 
-  let parsed: Prisma.Decimal;
+  const stringValue = String(value).trim();
+
+  if (!stringValue) {
+    throw new AdminPurchaseError(`${fieldName} is required.`);
+  }
+
+  let decimal: Prisma.Decimal;
 
   try {
-    parsed = new Prisma.Decimal(value);
+    decimal = new Prisma.Decimal(stringValue);
   } catch {
     throw new AdminPurchaseError(`${fieldName} must be a valid number.`);
   }
 
-  if (!parsed.isFinite()) {
+  if (!decimal.isFinite()) {
     throw new AdminPurchaseError(`${fieldName} must be a valid number.`);
   }
 
-  if (allowZero ? parsed.isNegative() : !parsed.isPositive()) {
+  if (allowZero ? decimal.lt(0) : decimal.lte(0)) {
     throw new AdminPurchaseError(
       allowZero
         ? `${fieldName} cannot be negative.`
@@ -149,21 +146,22 @@ const getDecimal = (
     );
   }
 
-  if (parsed.decimalPlaces() > decimalPlaces) {
+  if (decimal.decimalPlaces() > decimalPlaces) {
     throw new AdminPurchaseError(
       `${fieldName} cannot have more than ${decimalPlaces} decimal places.`,
     );
   }
 
-  return parsed;
+  return decimal;
 };
 
-const getOptionalNotes = (value: unknown): string | null | undefined => {
-  if (value === undefined) return undefined;
-  if (value === null) return null;
+const getOptionalNotes = (value: unknown): string | null => {
+  if (value === undefined || value === null) {
+    return null;
+  }
 
   if (typeof value !== "string") {
-    throw new AdminPurchaseError("Notes must be a string.");
+    throw new AdminPurchaseError("Notes must be a valid string.");
   }
 
   const notes = value.trim();
@@ -177,106 +175,85 @@ const getOptionalNotes = (value: unknown): string | null | undefined => {
 
 const generatePurchaseNumber = (): string => {
   const date = new Date();
-
   const datePart = [
     date.getFullYear(),
     String(date.getMonth() + 1).padStart(2, "0"),
     String(date.getDate()).padStart(2, "0"),
   ].join("");
 
-  const uniquePart = randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase();
+  const randomPart = randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase();
 
-  return `PO-${datePart}-${uniquePart}`;
-};
-
-const calculateLineTotal = (
-  quantity: Prisma.Decimal,
-  unitPrice: Prisma.Decimal,
-): Prisma.Decimal => {
-  const total = quantity.mul(unitPrice).toDecimalPlaces(2);
-  const maximum = new Prisma.Decimal("9999999999.99");
-
-  if (total.greaterThan(maximum)) {
-    throw new AdminPurchaseError(
-      "Purchase item total exceeds the allowed amount.",
-    );
-  }
-
-  return total;
-};
-
-const calculatePurchaseTotal = (items: PurchaseItemInput[]): Prisma.Decimal => {
-  const total = items.reduce(
-    (sum, item) => sum.plus(item.totalPrice),
-    new Prisma.Decimal(0),
-  );
-
-  const maximum = new Prisma.Decimal("9999999999.99");
-
-  if (total.greaterThan(maximum)) {
-    throw new AdminPurchaseError("Purchase total exceeds the allowed amount.");
-  }
-
-  return total.toDecimalPlaces(2);
+  return `PO-${datePart}-${randomPart}`;
 };
 
 const parsePurchaseItems = async (
-  tx: Prisma.TransactionClient,
-  rawItems: unknown,
+  items: unknown,
 ): Promise<PurchaseItemInput[]> => {
-  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new AdminPurchaseError("At least one purchase item is required.");
+  }
+
+  if (items.length > 100) {
     throw new AdminPurchaseError(
-      "A purchase must contain at least one product.",
+      "A purchase cannot contain more than 100 items.",
     );
   }
 
-  if (rawItems.length > 100) {
-    throw new AdminPurchaseError(
-      "A purchase cannot contain more than 100 products.",
-    );
-  }
+  const parsedItems: PurchaseItemInput[] = [];
+  const productIds = new Set<string>();
 
-  const parsedItems = rawItems.map((rawItem, index) => {
-    if (
-      typeof rawItem !== "object" ||
-      rawItem === null ||
-      Array.isArray(rawItem)
-    ) {
-      throw new AdminPurchaseError(`Purchase item ${index + 1} is invalid.`);
+  for (const item of items) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new AdminPurchaseError("Invalid purchase item.");
     }
 
-    const item = rawItem as Record<string, unknown>;
+    const record = item as Record<string, unknown>;
 
-    if (typeof item.productId !== "string" || !item.productId.trim()) {
+    const productId =
+      typeof record.productId === "string" ? record.productId.trim() : "";
+
+    if (!productId) {
       throw new AdminPurchaseError(
-        `Product ID is required for purchase item ${index + 1}.`,
+        "Every purchase item must have a valid product.",
       );
     }
 
-    return {
-      productId: item.productId.trim(),
-      quantity: getDecimal(item.quantity, `Quantity for item ${index + 1}`, 3),
-      unitPrice: getDecimal(
-        item.unitPrice,
-        `Unit price for item ${index + 1}`,
-        2,
-        true,
-      ),
-    };
-  });
+    if (productIds.has(productId)) {
+      throw new AdminPurchaseError(
+        "A product cannot appear more than once in a purchase.",
+      );
+    }
 
-  const productIds = parsedItems.map((item) => item.productId);
+    productIds.add(productId);
 
-  if (new Set(productIds).size !== productIds.length) {
-    throw new AdminPurchaseError(
-      "Duplicate products are not allowed in the same purchase.",
-    );
+    const quantity = getDecimal(record.quantity, "Quantity", {
+      decimalPlaces: 3,
+    });
+
+    const unitPrice = getDecimal(record.unitPrice, "Unit price", {
+      allowZero: true,
+      decimalPlaces: 2,
+    });
+
+    const lineTotal = quantity.mul(unitPrice);
+
+    if (!lineTotal.isFinite() || lineTotal.gt(MAX_PURCHASE_AMOUNT)) {
+      throw new AdminPurchaseError(
+        "Purchase item total exceeds the allowed amount.",
+      );
+    }
+
+    parsedItems.push({
+      productId,
+      quantity,
+      unitPrice,
+    });
   }
 
-  const products = await tx.product.findMany({
+  const products = await prisma.product.findMany({
     where: {
       id: {
-        in: productIds,
+        in: [...productIds],
       },
       isActive: true,
     },
@@ -285,30 +262,62 @@ const parsePurchaseItems = async (
     },
   });
 
-  const activeProductIds = new Set(products.map((product) => product.id));
-
-  const missingProduct = productIds.find(
-    (productId) => !activeProductIds.has(productId),
-  );
-
-  if (missingProduct) {
+  if (products.length !== productIds.size) {
     throw new AdminPurchaseError(
       "One or more selected products do not exist or are inactive.",
       404,
     );
   }
 
-  return parsedItems.map((item) => ({
-    ...item,
-    totalPrice: calculateLineTotal(item.quantity, item.unitPrice),
-  }));
+  return parsedItems;
 };
+
+const calculatePurchaseTotal = (items: PurchaseItemInput[]): Prisma.Decimal => {
+  const total = items.reduce(
+    (sum, item) => sum.add(item.quantity.mul(item.unitPrice)),
+    new Prisma.Decimal(0),
+  );
+
+  if (!total.isFinite() || total.gt(MAX_PURCHASE_AMOUNT)) {
+    throw new AdminPurchaseError("Purchase total exceeds the allowed amount.");
+  }
+
+  return total;
+};
+
+const purchaseInclude = {
+  supplier: {
+    select: {
+      id: true,
+      name: true,
+      phone: true,
+      email: true,
+      gstNumber: true,
+    },
+  },
+  items: {
+    orderBy: [
+      { product: { name: "asc" as const } },
+      { productId: "asc" as const },
+      { id: "asc" as const },
+    ],
+    include: {
+      product: {
+        select: {
+          id: true,
+          name: true,
+          sku: true,
+          unit: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.PurchaseInclude;
 
 const handleError = (
   res: Response,
   error: unknown,
   next: NextFunction,
-  fallbackMessage: string,
 ): void => {
   if (error instanceof AdminPurchaseError) {
     res.status(error.statusCode).json({
@@ -329,54 +338,19 @@ const handleError = (
     return;
   }
 
-  console.error(fallbackMessage, error);
   next(error);
 };
 
-const purchaseInclude = {
-  supplier: {
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      phone: true,
-      address: true,
-      gstNumber: true,
-      isActive: true,
-    },
-  },
-  items: {
-    include: {
-      product: {
-        select: {
-          id: true,
-          name: true,
-          sku: true,
-          brand: true,
-          unit: true,
-          costPrice: true,
-          isActive: true,
-        },
-      },
-    },
-    orderBy: {
-      product: {
-        name: "asc" as const,
-      },
-    },
-  },
-};
-
-/**
- * GET /api/admin/purchases
- */
+// GET /api/admin/purchases
 export const getAdminPurchases = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const search = getQueryString(req.query.search, "search");
+    const { page, limit, skip } = getPagination(req);
+
+    const search = getQueryString(req.query.search);
 
     if (search.length > MAX_SEARCH_LENGTH) {
       throw new AdminPurchaseError(
@@ -384,25 +358,14 @@ export const getAdminPurchases = async (
       );
     }
 
-    const statusValue = getQueryString(
-      req.query.status,
-      "status",
-      "ALL",
-    ).toUpperCase();
+    const statusValue = getQueryString(req.query.status);
+    const sortValue = getQueryString(req.query.sort);
 
-    const sortValue = getQueryString(
-      req.query.sort,
-      "sort",
-      "NEWEST",
-    ).toUpperCase();
+    const validStatuses = ["ALL", ...Object.values(PurchaseStatus)];
 
-    const validStatuses = [
-      "ALL",
-      PurchaseStatus.DRAFT,
-      PurchaseStatus.ORDERED,
-      PurchaseStatus.RECEIVED,
-      PurchaseStatus.CANCELLED,
-    ];
+    if (statusValue && !validStatuses.includes(statusValue)) {
+      throw new AdminPurchaseError("Invalid purchase status filter.");
+    }
 
     const validSorts: PurchaseSort[] = [
       "NEWEST",
@@ -413,111 +376,99 @@ export const getAdminPurchases = async (
       "PURCHASE_NUMBER_DESC",
     ];
 
-    if (!validStatuses.includes(statusValue)) {
-      throw new AdminPurchaseError("Invalid purchase status filter.");
-    }
+    const sort = (sortValue || "NEWEST") as PurchaseSort;
 
-    if (!validSorts.includes(sortValue as PurchaseSort)) {
+    if (!validSorts.includes(sort)) {
       throw new AdminPurchaseError("Invalid purchase sort option.");
     }
 
-    const status = statusValue as PurchaseStatusFilter;
-    const sort = sortValue as PurchaseSort;
+    const status = (statusValue || "ALL") as PurchaseStatusFilter;
 
-    const { page: requestedPage, limit } = getPagination(req);
+    const where: Prisma.PurchaseWhereInput = {};
 
-    const where: Prisma.PurchaseWhereInput = {
-      ...(status !== "ALL" ? { status } : {}),
-      ...(search
-        ? {
-            OR: [
-              {
-                purchaseNumber: {
-                  contains: search,
-                  mode: "insensitive",
-                },
-              },
-              {
-                supplier: {
-                  name: {
-                    contains: search,
-                    mode: "insensitive",
-                  },
-                },
-              },
-            ],
-          }
-        : {}),
-    };
+    if (status !== "ALL") {
+      where.status = status;
+    }
 
-    const orderBy: Prisma.PurchaseOrderByWithRelationInput[] =
-      sort === "OLDEST"
-        ? [{ createdAt: "asc" }, { id: "asc" }]
-        : sort === "AMOUNT_ASC"
-          ? [{ totalAmount: "asc" }, { createdAt: "desc" }, { id: "desc" }]
-          : sort === "AMOUNT_DESC"
-            ? [{ totalAmount: "desc" }, { createdAt: "desc" }, { id: "desc" }]
-            : sort === "PURCHASE_NUMBER_ASC"
-              ? [{ purchaseNumber: "asc" }, { id: "asc" }]
-              : sort === "PURCHASE_NUMBER_DESC"
-                ? [{ purchaseNumber: "desc" }, { id: "desc" }]
-                : [{ createdAt: "desc" }, { id: "desc" }];
-
-    const total = await prisma.purchase.count({ where });
-
-    const pagination = getPageDetails(total, requestedPage, limit);
-
-    const purchases = await prisma.purchase.findMany({
-      where,
-      include: {
-        supplier: {
-          select: {
-            id: true,
-            name: true,
-            phone: true,
+    if (search) {
+      where.OR = [
+        {
+          purchaseNumber: {
+            contains: search,
+            mode: "insensitive",
           },
         },
-        _count: {
-          select: {
-            items: true,
+        {
+          supplier: {
+            name: {
+              contains: search,
+              mode: "insensitive",
+            },
           },
         },
-      },
-      orderBy,
-      skip: pagination.skip,
-      take: limit,
-    });
+      ];
+    }
+
+    const [total, purchases] = await Promise.all([
+      prisma.purchase.count({ where }),
+
+      prisma.purchase.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: getPurchaseOrderBy(sort),
+        select: {
+          id: true,
+          purchaseNumber: true,
+          status: true,
+          totalAmount: true,
+          notes: true,
+          createdAt: true,
+          updatedAt: true,
+          supplier: {
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              email: true,
+            },
+          },
+          _count: {
+            select: {
+              items: true,
+            },
+          },
+        },
+      }),
+    ]);
 
     res.status(200).json({
       success: true,
-      purchases: purchases.map((purchase) => ({
-        ...purchase,
-        totalItems: purchase._count.items,
-      })),
-      pagination: {
-        page: pagination.page,
-        limit: pagination.limit,
-        total: pagination.total,
-        totalPages: pagination.totalPages,
-        hasNextPage: pagination.hasNextPage,
-        hasPreviousPage: pagination.hasPreviousPage,
+      data: {
+        purchases: purchases.map((purchase) => ({
+          ...purchase,
+          totalItems: purchase._count.items,
+        })),
+        pagination: getPaginationResponse(page, limit, total),
       },
     });
   } catch (error) {
-    handleError(res, error, next, "Unable to fetch purchases.");
+    handleError(res, error, next);
   }
 };
 
-/**
- * GET /api/admin/purchases/:id
- */
+// GET /api/admin/purchases/:id
 export const getAdminPurchaseById = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const id = getParam(req.params.id, "Purchase ID");
+    const id = getQueryString(req.params.id);
+
+    if (!id) {
+      throw new AdminPurchaseError("Invalid purchase ID.");
+    }
 
     const purchase = await prisma.purchase.findUnique({
       where: { id },
@@ -530,18 +481,16 @@ export const getAdminPurchaseById = async (
 
     res.status(200).json({
       success: true,
-      purchase,
+      data: {
+        purchase,
+      },
     });
   } catch (error) {
-    handleError(res, error, next, "Unable to fetch purchase details.");
+    handleError(res, error, next);
   }
 };
 
-/**
- * POST /api/admin/purchases
- *
- * Creates a DRAFT purchase.
- */
+// POST /api/admin/purchases
 export const createAdminPurchase = async (
   req: Request,
   res: Response,
@@ -550,37 +499,33 @@ export const createAdminPurchase = async (
   try {
     const body = req.body as Record<string, unknown>;
 
-    if (typeof body?.supplierId !== "string" || !body.supplierId.trim()) {
-      throw new AdminPurchaseError("Supplier is required.");
+    const supplierId =
+      typeof body.supplierId === "string" ? body.supplierId.trim() : "";
+
+    if (!supplierId) {
+      throw new AdminPurchaseError("A valid supplier is required.");
     }
 
-    const supplierId = body.supplierId.trim();
     const notes = getOptionalNotes(body.notes);
 
     const purchase = await prisma.$transaction(
       async (tx) => {
-        const supplier = await tx.supplier.findUnique({
+        const supplier = await tx.supplier.findFirst({
           where: {
             id: supplierId,
+            isActive: true,
           },
           select: {
             id: true,
-            isActive: true,
           },
         });
 
         if (!supplier) {
-          throw new AdminPurchaseError("Supplier not found.", 404);
+          throw new AdminPurchaseError("Supplier not found or inactive.", 404);
         }
 
-        if (!supplier.isActive) {
-          throw new AdminPurchaseError(
-            "Inactive suppliers cannot be selected for new purchases.",
-            409,
-          );
-        }
+        const items = await parsePurchaseItems(body.items);
 
-        const items = await parsePurchaseItems(tx, body.items);
         const totalAmount = calculatePurchaseTotal(items);
 
         return tx.purchase.create({
@@ -589,13 +534,13 @@ export const createAdminPurchase = async (
             supplierId,
             status: PurchaseStatus.DRAFT,
             totalAmount,
-            notes: notes ?? null,
+            notes,
             items: {
               create: items.map((item) => ({
                 productId: item.productId,
                 quantity: item.quantity,
                 unitPrice: item.unitPrice,
-                totalPrice: item.totalPrice,
+                totalPrice: item.quantity.mul(item.unitPrice),
               })),
             },
           },
@@ -603,57 +548,47 @@ export const createAdminPurchase = async (
         });
       },
       {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
         maxWait: 10000,
         timeout: 20000,
-        isolationLevel: "ReadCommitted",
       },
     );
 
     res.status(201).json({
       success: true,
-      message: "Draft purchase created successfully.",
-      purchase,
+      message: "Purchase created successfully.",
+      data: {
+        purchase,
+      },
     });
   } catch (error) {
-    handleError(res, error, next, "Unable to create purchase.");
+    handleError(res, error, next);
   }
 };
 
-/**
- * PATCH /api/admin/purchases/:id
- *
- * Updates a DRAFT purchase.
- * If items are supplied, all existing items are replaced.
- */
+// PATCH /api/admin/purchases/:id
 export const updateAdminPurchase = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const id = getParam(req.params.id, "Purchase ID");
-    const body = req.body as Record<string, unknown>;
+    const id = getQueryString(req.params.id);
 
-    const hasSupplierId = body?.supplierId !== undefined;
-    const hasItems = body?.items !== undefined;
-    const hasNotes = body?.notes !== undefined;
-
-    if (!hasSupplierId && !hasItems && !hasNotes) {
-      throw new AdminPurchaseError("Provide at least one field to update.");
+    if (!id) {
+      throw new AdminPurchaseError("Invalid purchase ID.");
     }
+
+    const body = req.body as Record<string, unknown>;
 
     const purchase = await prisma.$transaction(
       async (tx) => {
-        const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
+        await tx.$queryRaw`
           SELECT "id"
           FROM "Purchase"
           WHERE "id" = ${id}
           FOR UPDATE
         `;
-
-        if (lockedRows.length !== 1) {
-          throw new AdminPurchaseError("Purchase not found.", 404);
-        }
 
         const existingPurchase = await tx.purchase.findUnique({
           where: { id },
@@ -670,134 +605,129 @@ export const updateAdminPurchase = async (
 
         if (existingPurchase.status !== PurchaseStatus.DRAFT) {
           throw new AdminPurchaseError(
-            "Only draft purchases can be edited.",
+            "Only draft purchases can be updated.",
             409,
           );
         }
 
-        let supplierId = existingPurchase.supplierId;
+        const data: Prisma.PurchaseUpdateInput = {};
 
-        if (hasSupplierId) {
-          if (typeof body.supplierId !== "string" || !body.supplierId.trim()) {
-            throw new AdminPurchaseError("Supplier ID is invalid.");
+        if (body.supplierId !== undefined) {
+          const supplierId =
+            typeof body.supplierId === "string" ? body.supplierId.trim() : "";
+
+          if (!supplierId) {
+            throw new AdminPurchaseError("A valid supplier is required.");
           }
 
-          supplierId = body.supplierId.trim();
-
-          const supplier = await tx.supplier.findUnique({
-            where: { id: supplierId },
+          const supplier = await tx.supplier.findFirst({
+            where: {
+              id: supplierId,
+              isActive: true,
+            },
             select: {
               id: true,
-              isActive: true,
             },
           });
 
           if (!supplier) {
-            throw new AdminPurchaseError("Supplier not found.", 404);
-          }
-
-          if (!supplier.isActive) {
             throw new AdminPurchaseError(
-              "Inactive suppliers cannot be selected for purchases.",
-              409,
+              "Supplier not found or inactive.",
+              404,
             );
           }
+
+          data.supplier = {
+            connect: {
+              id: supplierId,
+            },
+          };
         }
 
-        const notes = hasNotes ? getOptionalNotes(body.notes) : undefined;
-
-        let items: PurchaseItemInput[] | undefined;
-        let totalAmount: Prisma.Decimal | undefined;
-
-        if (hasItems) {
-          items = await parsePurchaseItems(tx, body.items);
-          totalAmount = calculatePurchaseTotal(items);
+        if (body.notes !== undefined) {
+          data.notes = getOptionalNotes(body.notes);
         }
 
-        await tx.purchase.update({
-          where: { id },
-          data: {
-            ...(hasSupplierId ? { supplierId } : {}),
-            ...(hasNotes ? { notes: notes ?? null } : {}),
-            ...(totalAmount ? { totalAmount } : {}),
-            ...(items
-              ? {
-                  items: {
-                    deleteMany: {},
-                    create: items.map((item) => ({
-                      productId: item.productId,
-                      quantity: item.quantity,
-                      unitPrice: item.unitPrice,
-                      totalPrice: item.totalPrice,
-                    })),
-                  },
-                }
-              : {}),
-          },
-        });
+        if (body.items !== undefined) {
+          const items = await parsePurchaseItems(body.items);
 
-        return tx.purchase.findUniqueOrThrow({
+          data.totalAmount = calculatePurchaseTotal(items);
+
+          return tx.purchase.update({
+            where: { id },
+            data: {
+              ...data,
+              items: {
+                deleteMany: {},
+                create: items.map((item) => ({
+                  productId: item.productId,
+                  quantity: item.quantity,
+                  unitPrice: item.unitPrice,
+                  totalPrice: item.quantity.mul(item.unitPrice),
+                })),
+              },
+            },
+            include: purchaseInclude,
+          });
+        }
+
+        return tx.purchase.update({
           where: { id },
+          data,
           include: purchaseInclude,
         });
       },
       {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
         maxWait: 10000,
         timeout: 20000,
-        isolationLevel: "ReadCommitted",
       },
     );
 
     res.status(200).json({
       success: true,
-      message: "Draft purchase updated successfully.",
-      purchase,
+      message: "Purchase updated successfully.",
+      data: {
+        purchase,
+      },
     });
   } catch (error) {
-    handleError(res, error, next, "Unable to update purchase.");
+    handleError(res, error, next);
   }
 };
 
-/**
- * PATCH /api/admin/purchases/:id/status
- *
- * Allowed transitions:
- * DRAFT -> ORDERED
- * DRAFT -> CANCELLED
- * ORDERED -> CANCELLED
- */
+// PATCH /api/admin/purchases/:id/status
 export const updateAdminPurchaseStatus = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const id = getParam(req.params.id, "Purchase ID");
+    const id = getQueryString(req.params.id);
+
+    if (!id) {
+      throw new AdminPurchaseError("Invalid purchase ID.");
+    }
+
     const status = req.body?.status;
 
     if (
-      status !== PurchaseStatus.ORDERED &&
-      status !== PurchaseStatus.CANCELLED
+      typeof status !== "string" ||
+      !Object.values(PurchaseStatus).includes(status as PurchaseStatus)
     ) {
-      throw new AdminPurchaseError(
-        "Invalid status. Allowed values are ORDERED and CANCELLED.",
-      );
+      throw new AdminPurchaseError("Invalid purchase status.");
     }
 
-    const purchase = await prisma.$transaction(
+    const updatedPurchase = await prisma.$transaction(
       async (tx) => {
-        const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
+        await tx.$queryRaw`
           SELECT "id"
           FROM "Purchase"
           WHERE "id" = ${id}
           FOR UPDATE
         `;
 
-        if (lockedRows.length !== 1) {
-          throw new AdminPurchaseError("Purchase not found.", 404);
-        }
-
-        const existingPurchase = await tx.purchase.findUnique({
+        const purchase = await tx.purchase.findUnique({
           where: { id },
           select: {
             id: true,
@@ -805,97 +735,85 @@ export const updateAdminPurchaseStatus = async (
           },
         });
 
-        if (!existingPurchase) {
+        if (!purchase) {
           throw new AdminPurchaseError("Purchase not found.", 404);
         }
 
-        const allowedTransitions: Record<string, PurchaseStatus[]> = {
-          [PurchaseStatus.DRAFT]: [
-            PurchaseStatus.ORDERED,
-            PurchaseStatus.CANCELLED,
-          ],
-          [PurchaseStatus.ORDERED]: [PurchaseStatus.CANCELLED],
+        const newStatus = status as PurchaseStatus;
+
+        const allowedTransitions: Record<PurchaseStatus, PurchaseStatus[]> = {
+          DRAFT: [PurchaseStatus.ORDERED, PurchaseStatus.CANCELLED],
+          ORDERED: [PurchaseStatus.CANCELLED],
+          RECEIVED: [],
+          CANCELLED: [],
         };
 
-        const allowedStatuses =
-          allowedTransitions[existingPurchase.status] ?? [];
-
-        if (!allowedStatuses.includes(status)) {
+        if (!allowedTransitions[purchase.status].includes(newStatus)) {
           throw new AdminPurchaseError(
-            `Cannot change purchase status from ${existingPurchase.status} to ${status}.`,
+            `Cannot change purchase status from ${purchase.status} to ${newStatus}.`,
             409,
           );
         }
 
-        await tx.purchase.update({
+        return tx.purchase.update({
           where: { id },
-          data: { status },
-        });
-
-        return tx.purchase.findUniqueOrThrow({
-          where: { id },
+          data: {
+            status: newStatus,
+          },
           include: purchaseInclude,
         });
       },
       {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
         maxWait: 10000,
-        timeout: 15000,
-        isolationLevel: "ReadCommitted",
+        timeout: 20000,
       },
     );
 
     res.status(200).json({
       success: true,
-      message:
-        status === PurchaseStatus.ORDERED
-          ? "Purchase marked as ordered successfully."
-          : "Purchase cancelled successfully.",
-      purchase,
+      message: "Purchase status updated successfully.",
+      data: {
+        purchase: updatedPurchase,
+      },
     });
   } catch (error) {
-    handleError(res, error, next, "Unable to update purchase status.");
+    handleError(res, error, next);
   }
 };
 
-/**
- * PATCH /api/admin/purchases/:id/receive
- *
- * Inventory updates, stock movements, and purchase status changes
- * are performed atomically in one database transaction.
- */
+// POST /api/admin/purchases/:id/receive
 export const receiveAdminPurchase = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const id = getParam(req.params.id, "Purchase ID");
+    const id = getQueryString(req.params.id);
+
+    if (!id) {
+      throw new AdminPurchaseError("Invalid purchase ID.");
+    }
 
     const purchase = await prisma.$transaction(
       async (tx) => {
-        // Lock the purchase so concurrent receiving requests cannot
-        // process the same purchase simultaneously.
-        const lockedPurchases = await tx.$queryRaw<Array<{ id: string }>>`
+        await tx.$queryRaw`
           SELECT "id"
           FROM "Purchase"
           WHERE "id" = ${id}
           FOR UPDATE
         `;
 
-        if (lockedPurchases.length !== 1) {
-          throw new AdminPurchaseError("Purchase not found.", 404);
-        }
-
         const existingPurchase = await tx.purchase.findUnique({
           where: { id },
           include: {
             items: {
+              orderBy: [{ productId: "asc" }, { id: "asc" }],
               include: {
                 product: {
                   select: {
                     id: true,
                     name: true,
-                    sku: true,
                   },
                 },
               },
@@ -907,13 +825,6 @@ export const receiveAdminPurchase = async (
           throw new AdminPurchaseError("Purchase not found.", 404);
         }
 
-        if (existingPurchase.status === PurchaseStatus.RECEIVED) {
-          throw new AdminPurchaseError(
-            "This purchase has already been received.",
-            409,
-          );
-        }
-
         if (existingPurchase.status !== PurchaseStatus.ORDERED) {
           throw new AdminPurchaseError(
             "Only ordered purchases can be received.",
@@ -923,46 +834,65 @@ export const receiveAdminPurchase = async (
 
         if (existingPurchase.items.length === 0) {
           throw new AdminPurchaseError(
-            "This purchase has no items to receive.",
+            "Cannot receive a purchase without items.",
           );
         }
 
-        // Process products in a consistent order to reduce deadlocks
-        // when different purchases contain overlapping products.
         const sortedItems = [...existingPurchase.items].sort((a, b) =>
           a.productId.localeCompare(b.productId),
         );
 
+        const productIds = sortedItems.map((item) => item.productId);
+
+        await tx.inventory.createMany({
+          data: sortedItems.map((item) => ({
+            productId: item.productId,
+            quantity: new Prisma.Decimal(0),
+            minStock: new Prisma.Decimal(0),
+          })),
+          skipDuplicates: true,
+        });
+
+        const lockedInventory = await tx.$queryRaw<
+          Array<{
+            id: string;
+            productId: string;
+          }>
+        >`
+          SELECT "id", "productId"
+          FROM "Inventory"
+          WHERE "productId" IN (${Prisma.join(productIds)})
+          ORDER BY "productId" ASC
+          FOR UPDATE
+        `;
+
+        if (lockedInventory.length !== sortedItems.length) {
+          throw new AdminPurchaseError(
+            "Unable to lock all inventory records for this purchase.",
+            409,
+          );
+        }
+
+        const inventoryByProductId = new Map(
+          lockedInventory.map((inventory) => [
+            inventory.productId,
+            inventory.id,
+          ]),
+        );
+
         for (const item of sortedItems) {
-          await tx.inventory.upsert({
-            where: {
-              productId: item.productId,
-            },
-            create: {
-              productId: item.productId,
-              quantity: new Prisma.Decimal(0),
-              minStock: new Prisma.Decimal(0),
-            },
-            update: {},
-          });
+          const inventoryId = inventoryByProductId.get(item.productId);
 
-          const lockedInventory = await tx.$queryRaw<Array<{ id: string }>>`
-            SELECT "id"
-            FROM "Inventory"
-            WHERE "productId" = ${item.productId}
-            FOR UPDATE
-          `;
-
-          if (lockedInventory.length !== 1) {
+          if (!inventoryId) {
             throw new AdminPurchaseError(
-              `Unable to lock inventory for ${item.product.name}.`,
+              `Unable to locate inventory for ${item.product.name}.`,
               409,
             );
           }
 
           await tx.inventory.update({
             where: {
-              id: lockedInventory[0].id,
+              id: inventoryId,
             },
             data: {
               quantity: {
@@ -970,47 +900,41 @@ export const receiveAdminPurchase = async (
               },
             },
           });
-
-          await tx.stockMovement.create({
-            data: {
-              productId: item.productId,
-              type: StockMovementType.PURCHASE,
-              quantity: item.quantity,
-              reference: existingPurchase.purchaseNumber,
-              notes: `Stock received from purchase ${existingPurchase.purchaseNumber}.`,
-            },
-          });
         }
 
-        await tx.purchase.update({
-          where: {
-            id,
-          },
-          data: {
-            status: PurchaseStatus.RECEIVED,
-          },
+        await tx.stockMovement.createMany({
+          data: sortedItems.map((item) => ({
+            productId: item.productId,
+            type: StockMovementType.PURCHASE,
+            quantity: item.quantity,
+            reference: existingPurchase.purchaseNumber,
+            notes: `Stock received from purchase ${existingPurchase.purchaseNumber}.`,
+          })),
         });
 
-        return tx.purchase.findUniqueOrThrow({
-          where: {
-            id,
+        return tx.purchase.update({
+          where: { id },
+          data: {
+            status: PurchaseStatus.RECEIVED,
           },
           include: purchaseInclude,
         });
       },
       {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
         maxWait: 10000,
         timeout: 30000,
-        isolationLevel: "ReadCommitted",
       },
     );
 
     res.status(200).json({
       success: true,
-      message: "Purchase received and inventory updated successfully.",
-      purchase,
+      message: "Purchase received successfully.",
+      data: {
+        purchase,
+      },
     });
   } catch (error) {
-    handleError(res, error, next, "Unable to receive purchase.");
+    handleError(res, error, next);
   }
 };
