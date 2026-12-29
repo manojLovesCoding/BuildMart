@@ -1,13 +1,7 @@
 import jwt from "jsonwebtoken";
 import prisma from "../config/prisma.js";
-const getJwtSecret = () => {
-    const secret = process.env.JWT_SECRET;
-    if (!secret) {
-        throw new Error("JWT_SECRET is not configured");
-    }
-    return secret;
-};
-// Verify login and authenticate the user
+import { env } from "../config/env.js";
+// Verify login and authenticate the user.
 export const protect = async (req, res, next) => {
     try {
         const token = req.cookies?.buildmart_token;
@@ -17,14 +11,14 @@ export const protect = async (req, res, next) => {
                 message: "Authentication required. Please log in.",
             });
         }
-        const decoded = jwt.verify(token, getJwtSecret());
+        const decoded = jwt.verify(token, env.JWT_SECRET);
         if (!decoded.userId) {
             return res.status(401).json({
                 success: false,
                 message: "Invalid authentication token",
             });
         }
-        // Fetch the latest account and role from the database
+        // Fetch the latest account and role from the database.
         const user = await prisma.user.findUnique({
             where: { id: decoded.userId },
             select: {
@@ -60,7 +54,7 @@ export const protect = async (req, res, next) => {
         });
     }
 };
-// Restrict routes to specific roles
+// Restrict routes to specific roles.
 export const authorizeRoles = (...roles) => {
     return (req, res, next) => {
         if (!req.user) {

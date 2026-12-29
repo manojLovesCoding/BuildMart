@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import Razorpay from "razorpay";
 import prisma from "../config/prisma.js";
+import { env } from "../config/env.js";
 class CheckoutError extends Error {
     statusCode;
     constructor(message, statusCode = 400) {
@@ -53,8 +54,8 @@ const generateOrderNumber = () => {
     return `BM-${date}-${suffix}`;
 };
 const getRazorpayInstance = () => {
-    const keyId = process.env.RAZORPAY_KEY_ID;
-    const keySecret = process.env.RAZORPAY_KEY_SECRET;
+    const keyId = env.RAZORPAY_KEY_ID;
+    const keySecret = env.RAZORPAY_KEY_SECRET;
     if (!keyId || !keySecret) {
         throw new Error("Razorpay credentials are not configured.");
     }

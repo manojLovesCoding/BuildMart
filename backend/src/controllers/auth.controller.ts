@@ -5,6 +5,7 @@ import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { UserRole } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
+import { env } from "../config/env.js";
 
 const COOKIE_NAME = "buildmart_token";
 const TOKEN_EXPIRY = "7d";
@@ -22,20 +23,10 @@ const loginSchema = z.object({
   password: z.string().min(1, "Password is required"),
 });
 
-const getJwtSecret = (): string => {
-  const secret = process.env.JWT_SECRET;
-
-  if (!secret) {
-    throw new Error("JWT_SECRET is not configured");
-  }
-
-  return secret;
-};
-
 const setAuthCookie = (res: Response, token: string) => {
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
     maxAge: COOKIE_MAX_AGE,
@@ -138,7 +129,7 @@ export const login = async (req: Request, res: Response) => {
 
     const passwordMatches = await bcrypt.compare(
       password,
-      user.password
+      user.password,
     );
 
     if (!passwordMatches) {
@@ -153,8 +144,8 @@ export const login = async (req: Request, res: Response) => {
         userId: user.id,
         role: user.role,
       },
-      getJwtSecret(),
-      { expiresIn: TOKEN_EXPIRY }
+      env.JWT_SECRET,
+      { expiresIn: TOKEN_EXPIRY },
     );
 
     setAuthCookie(res, token);
@@ -186,7 +177,7 @@ export const login = async (req: Request, res: Response) => {
 export const logout = async (_req: Request, res: Response) => {
   res.clearCookie(COOKIE_NAME, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
   });

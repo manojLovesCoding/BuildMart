@@ -3,22 +3,13 @@ import type { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { UserRole } from "../../generated/prisma/client.js";
 import prisma from "../config/prisma.js";
+import { env } from "../config/env.js";
 
-const getJwtSecret = (): string => {
-  const secret = process.env.JWT_SECRET;
-
-  if (!secret) {
-    throw new Error("JWT_SECRET is not configured");
-  }
-
-  return secret;
-};
-
-// Verify login and authenticate the user
+// Verify login and authenticate the user.
 export const protect = async (
   req: Request,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
 ) => {
   try {
     const token = req.cookies?.buildmart_token;
@@ -30,7 +21,10 @@ export const protect = async (
       });
     }
 
-    const decoded = jwt.verify(token, getJwtSecret()) as jwt.JwtPayload & {
+    const decoded = jwt.verify(
+      token,
+      env.JWT_SECRET,
+    ) as jwt.JwtPayload & {
       userId: string;
     };
 
@@ -41,7 +35,7 @@ export const protect = async (
       });
     }
 
-    // Fetch the latest account and role from the database
+    // Fetch the latest account and role from the database.
     const user = await prisma.user.findUnique({
       where: { id: decoded.userId },
       select: {
@@ -65,8 +59,10 @@ export const protect = async (
 
     next();
   } catch (error) {
-    if (error instanceof jwt.JsonWebTokenError ||
-        error instanceof jwt.TokenExpiredError) {
+    if (
+      error instanceof jwt.JsonWebTokenError ||
+      error instanceof jwt.TokenExpiredError
+    ) {
       return res.status(401).json({
         success: false,
         message: "Invalid or expired authentication token",
@@ -82,7 +78,7 @@ export const protect = async (
   }
 };
 
-// Restrict routes to specific roles
+// Restrict routes to specific roles.
 export const authorizeRoles = (...roles: UserRole[]) => {
   return (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {

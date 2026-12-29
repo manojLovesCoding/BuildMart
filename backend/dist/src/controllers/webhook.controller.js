@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import prisma from "../config/prisma.js";
 import { processCapturedPayment } from "../services/payment.service.js";
 import { requestRazorpayRefund } from "../services/refund.service.js";
+import { env } from "../config/env.js";
 const PROCESSING_TIMEOUT_MS = 5 * 60 * 1000;
 const verifyWebhookSignature = (rawBody, signature, secret) => {
     if (!/^[a-f0-9]{64}$/i.test(signature)) {
@@ -110,7 +111,7 @@ export const handleRazorpayWebhook = async (req, res) => {
     let eventId = "";
     let claimedEvent = false;
     try {
-        const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+        const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET;
         if (!webhookSecret) {
             res.status(500).json({
                 success: false,

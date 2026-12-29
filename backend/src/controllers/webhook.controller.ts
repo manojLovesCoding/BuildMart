@@ -4,6 +4,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import prisma from "../config/prisma.js";
 import { processCapturedPayment } from "../services/payment.service.js";
 import { requestRazorpayRefund } from "../services/refund.service.js";
+import { env } from "../config/env.js";
 
 type RazorpayEntity = {
   id?: string;
@@ -170,7 +171,7 @@ export const handleRazorpayWebhook = async (
   let claimedEvent = false;
 
   try {
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET;
 
     if (!webhookSecret) {
       res.status(500).json({
