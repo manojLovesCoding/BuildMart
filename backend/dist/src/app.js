@@ -36,6 +36,7 @@ import { apiRateLimiter } from "./middleware/rateLimit.middleware.js";
 import errorHandler from "./middleware/error.middleware.js";
 import cloudinaryRoutes from "./routes/cloudinary.routes.js";
 const app = express();
+app.set("trust proxy", 1);
 // Security headers.
 app.use(helmet());
 // Disable Express technology disclosure.
