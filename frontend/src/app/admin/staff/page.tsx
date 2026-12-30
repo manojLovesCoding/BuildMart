@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   Search,
   Plus,
@@ -73,6 +79,13 @@ const initialForm: StaffForm = {
   role: "EMPLOYEE",
 };
 
+const initialPagination: Pagination = {
+  total: 0,
+  page: 1,
+  limit: 10,
+  totalPages: 0,
+};
+
 const formatDate = (value: string) =>
   new Date(value).toLocaleDateString("en-IN", {
     day: "2-digit",
@@ -82,12 +95,7 @@ const formatDate = (value: string) =>
 
 export default function AdminStaffPage() {
   const [staff, setStaff] = useState<Staff[]>([]);
-  const [pagination, setPagination] = useState<Pagination>({
-    total: 0,
-    page: 1,
-    limit: 10,
-    totalPages: 0,
-  });
+  const [pagination, setPagination] = useState<Pagination>(initialPagination);
 
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("ALL");
@@ -109,15 +117,26 @@ export default function AdminStaffPage() {
   const [form, setForm] = useState<StaffForm>(initialForm);
   const [message, setMessage] = useState<Message | null>(null);
 
+  const listControllerRef = useRef<AbortController | null>(null);
+  const detailsControllerRef = useRef<AbortController | null>(null);
+  const saveInProgressRef = useRef(false);
+  const statusInProgressRef = useRef(false);
+  const detailsRequestIdRef = useRef(0);
+
   const loadStaff = useCallback(
     async (showRefresh = false) => {
-      try {
-        if (showRefresh) {
-          setRefreshing(true);
-        } else {
-          setLoading(true);
-        }
+      listControllerRef.current?.abort();
 
+      const controller = new AbortController();
+      listControllerRef.current = controller;
+
+      if (showRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+
+      try {
         const params = new URLSearchParams({
           page: String(page),
           limit: "10",
@@ -126,17 +145,24 @@ export default function AdminStaffPage() {
           status: statusFilter,
         });
 
-        if (search.trim()) {
-          params.set("search", search.trim());
+        const trimmedSearch = search.trim();
+
+        if (trimmedSearch) {
+          params.set("search", trimmedSearch);
         }
 
         const response = await apiRequest<StaffListResponse>(
           `/admin/staff?${params.toString()}`,
+          { signal: controller.signal },
         );
+
+        if (controller.signal.aborted) return;
 
         setStaff(response.staff);
         setPagination(response.pagination);
       } catch (error) {
+        if (controller.signal.aborted) return;
+
         setMessage({
           type: "error",
           text:
@@ -145,20 +171,37 @@ export default function AdminStaffPage() {
               : "Unable to load staff members.",
         });
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+
+          if (listControllerRef.current === controller) {
+            listControllerRef.current = null;
+          }
+        }
       }
     },
     [page, roleFilter, search, sort, statusFilter],
   );
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const timer = window.setTimeout(() => {
       void loadStaff();
     }, 300);
 
-    return () => clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      listControllerRef.current?.abort();
+    };
   }, [loadStaff]);
+
+  useEffect(() => {
+    return () => {
+      listControllerRef.current?.abort();
+      detailsControllerRef.current?.abort();
+      detailsRequestIdRef.current += 1;
+    };
+  }, []);
 
   const openCreateModal = () => {
     setEditingStaff(null);
@@ -181,7 +224,7 @@ export default function AdminStaffPage() {
   };
 
   const closeModal = () => {
-    if (saving) return;
+    if (saveInProgressRef.current) return;
 
     setModalOpen(false);
     setEditingStaff(null);
@@ -190,9 +233,15 @@ export default function AdminStaffPage() {
 
   const handleFormSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (saveInProgressRef.current) return;
+
     setMessage(null);
 
-    if (form.name.trim().length < 2) {
+    const trimmedName = form.name.trim();
+    const trimmedEmail = form.email.trim();
+
+    if (trimmedName.length < 2) {
       setMessage({
         type: "error",
         text: "Name must contain at least 2 characters.",
@@ -200,7 +249,7 @@ export default function AdminStaffPage() {
       return;
     }
 
-    if (!form.email.trim()) {
+    if (!trimmedEmail) {
       setMessage({
         type: "error",
         text: "Email address is required.",
@@ -224,9 +273,17 @@ export default function AdminStaffPage() {
       return;
     }
 
+    if (form.password.length > 72) {
+      setMessage({
+        type: "error",
+        text: "Password cannot exceed 72 characters.",
+      });
+      return;
+    }
+
     const payload: Record<string, string> = {
-      name: form.name.trim(),
-      email: form.email.trim(),
+      name: trimmedName,
+      email: trimmedEmail,
       role: form.role,
       phone: form.phone.trim(),
     };
@@ -235,9 +292,10 @@ export default function AdminStaffPage() {
       payload.password = form.password;
     }
 
-    try {
-      setSaving(true);
+    saveInProgressRef.current = true;
+    setSaving(true);
 
+    try {
       if (editingStaff) {
         const response = await apiRequest<StaffResponse>(
           `/admin/staff/${editingStaff.id}`,
@@ -269,6 +327,7 @@ export default function AdminStaffPage() {
       setModalOpen(false);
       setEditingStaff(null);
       setForm(initialForm);
+
       await loadStaff(true);
     } catch (error) {
       setMessage({
@@ -279,22 +338,56 @@ export default function AdminStaffPage() {
             : "Unable to save staff member.",
       });
     } finally {
+      saveInProgressRef.current = false;
       setSaving(false);
     }
   };
 
+  const closeDetails = () => {
+    detailsControllerRef.current?.abort();
+    detailsControllerRef.current = null;
+    detailsRequestIdRef.current += 1;
+
+    setDetailsOpen(false);
+    setSelectedStaff(null);
+    setDetailsLoading(false);
+  };
+
   const openDetails = async (member: Staff) => {
+    detailsControllerRef.current?.abort();
+
+    const controller = new AbortController();
+    detailsControllerRef.current = controller;
+
+    const requestId = ++detailsRequestIdRef.current;
+
     setSelectedStaff(member);
     setDetailsOpen(true);
     setDetailsLoading(true);
+    setMessage(null);
 
     try {
       const response = await apiRequest<StaffResponse>(
         `/admin/staff/${member.id}`,
+        { signal: controller.signal },
       );
+
+      if (
+        controller.signal.aborted ||
+        requestId !== detailsRequestIdRef.current
+      ) {
+        return;
+      }
 
       setSelectedStaff(response.staff);
     } catch (error) {
+      if (
+        controller.signal.aborted ||
+        requestId !== detailsRequestIdRef.current
+      ) {
+        return;
+      }
+
       setMessage({
         type: "error",
         text:
@@ -302,13 +395,26 @@ export default function AdminStaffPage() {
             ? error.message
             : "Unable to load staff details.",
       });
+
       setDetailsOpen(false);
+      setSelectedStaff(null);
     } finally {
-      setDetailsLoading(false);
+      if (
+        !controller.signal.aborted &&
+        requestId === detailsRequestIdRef.current
+      ) {
+        setDetailsLoading(false);
+
+        if (detailsControllerRef.current === controller) {
+          detailsControllerRef.current = null;
+        }
+      }
     }
   };
 
   const toggleStatus = async (member: Staff) => {
+    if (statusInProgressRef.current) return;
+
     const action = member.isActive ? "deactivate" : "activate";
 
     const confirmed = window.confirm(
@@ -317,6 +423,7 @@ export default function AdminStaffPage() {
 
     if (!confirmed) return;
 
+    statusInProgressRef.current = true;
     setStatusUpdating(member.id);
     setMessage(null);
 
@@ -336,11 +443,11 @@ export default function AdminStaffPage() {
         text: response.message || `Staff member ${action}d successfully.`,
       });
 
-      await loadStaff(true);
-
       if (selectedStaff?.id === member.id && response.staff) {
         setSelectedStaff(response.staff);
       }
+
+      await loadStaff(true);
     } catch (error) {
       setMessage({
         type: "error",
@@ -350,6 +457,7 @@ export default function AdminStaffPage() {
             : `Unable to ${action} staff member.`,
       });
     } finally {
+      statusInProgressRef.current = false;
       setStatusUpdating(null);
     }
   };
@@ -403,6 +511,7 @@ export default function AdminStaffPage() {
       {/* Feedback */}
       {message && (
         <div
+          role="alert"
           className={`flex items-start gap-3 rounded-xl border p-4 ${
             message.type === "success"
               ? "border-green-200 bg-green-50 text-green-800"
@@ -508,6 +617,7 @@ export default function AdminStaffPage() {
                 setPage(1);
               }}
               placeholder="Search name, email or phone..."
+              aria-label="Search staff"
               className="w-full rounded-xl border border-stone-300 bg-white py-2.5 pl-10 pr-4 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -517,6 +627,7 @@ export default function AdminStaffPage() {
             onChange={(event) =>
               updateFilter(setRoleFilter, event.target.value)
             }
+            aria-label="Filter by staff role"
             className="rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="ALL">All Roles</option>
@@ -529,6 +640,7 @@ export default function AdminStaffPage() {
             onChange={(event) =>
               updateFilter(setStatusFilter, event.target.value)
             }
+            aria-label="Filter by staff status"
             className="rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="ALL">All Statuses</option>
@@ -539,6 +651,7 @@ export default function AdminStaffPage() {
           <select
             value={sort}
             onChange={(event) => updateFilter(setSort, event.target.value)}
+            aria-label="Sort staff"
             className="rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="NEWEST">Newest First</option>
@@ -691,7 +804,9 @@ export default function AdminStaffPage() {
                             onClick={() => void toggleStatus(member)}
                             disabled={statusUpdating === member.id}
                             title={member.isActive ? "Deactivate" : "Activate"}
-                            aria-label={`${member.isActive ? "Deactivate" : "Activate"} ${member.name}`}
+                            aria-label={`${
+                              member.isActive ? "Deactivate" : "Activate"
+                            } ${member.name}`}
                             className={`rounded-lg p-2 transition disabled:opacity-50 ${
                               member.isActive
                                 ? "text-stone-500 hover:bg-red-50 hover:text-red-700"
@@ -782,10 +897,18 @@ export default function AdminStaffPage() {
             if (event.target === event.currentTarget) closeModal();
           }}
         >
-          <div className="my-auto w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="staff-modal-title"
+            className="my-auto w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-stone-200 px-6 py-5">
               <div>
-                <h3 className="text-lg font-bold text-stone-900">
+                <h3
+                  id="staff-modal-title"
+                  className="text-lg font-bold text-stone-900"
+                >
                   {editingStaff ? "Edit Staff Member" : "Add New Staff"}
                 </h3>
                 <p className="mt-1 text-sm text-stone-500">
@@ -800,144 +923,150 @@ export default function AdminStaffPage() {
                 onClick={closeModal}
                 disabled={saving}
                 aria-label="Close modal"
-                className="rounded-lg p-2 text-stone-500 hover:bg-stone-100"
+                className="rounded-lg p-2 text-stone-500 hover:bg-stone-100 disabled:opacity-50"
               >
                 <X size={20} />
               </button>
             </div>
 
             <form onSubmit={handleFormSubmit} className="space-y-5 p-6">
-              <div>
-                <label
-                  htmlFor="staff-name"
-                  className="mb-1.5 block text-sm font-semibold text-stone-700"
-                >
-                  Full Name *
-                </label>
-                <input
-                  id="staff-name"
-                  type="text"
-                  required
-                  minLength={2}
-                  maxLength={100}
-                  value={form.name}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      name: event.target.value,
-                    }))
-                  }
-                  placeholder="Enter full name"
-                  className="w-full rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                />
-              </div>
+              <fieldset disabled={saving} className="space-y-5">
+                <div>
+                  <label
+                    htmlFor="staff-name"
+                    className="mb-1.5 block text-sm font-semibold text-stone-700"
+                  >
+                    Full Name *
+                  </label>
+                  <input
+                    id="staff-name"
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={100}
+                    value={form.name}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        name: event.target.value,
+                      }))
+                    }
+                    placeholder="Enter full name"
+                    className="w-full rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                  />
+                </div>
 
-              <div>
-                <label
-                  htmlFor="staff-email"
-                  className="mb-1.5 block text-sm font-semibold text-stone-700"
-                >
-                  Email Address *
-                </label>
-                <input
-                  id="staff-email"
-                  type="email"
-                  required
-                  value={form.email}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      email: event.target.value,
-                    }))
-                  }
-                  placeholder="name@example.com"
-                  className="w-full rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                />
-              </div>
+                <div>
+                  <label
+                    htmlFor="staff-email"
+                    className="mb-1.5 block text-sm font-semibold text-stone-700"
+                  >
+                    Email Address *
+                  </label>
+                  <input
+                    id="staff-email"
+                    type="email"
+                    required
+                    maxLength={254}
+                    value={form.email}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        email: event.target.value,
+                      }))
+                    }
+                    placeholder="name@example.com"
+                    className="w-full rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                  />
+                </div>
 
-              <div>
-                <label
-                  htmlFor="staff-phone"
-                  className="mb-1.5 block text-sm font-semibold text-stone-700"
-                >
-                  Phone Number
-                </label>
-                <input
-                  id="staff-phone"
-                  type="tel"
-                  maxLength={30}
-                  value={form.phone}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      phone: event.target.value,
-                    }))
-                  }
-                  placeholder="Enter phone number"
-                  className="w-full rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                />
-              </div>
+                <div>
+                  <label
+                    htmlFor="staff-phone"
+                    className="mb-1.5 block text-sm font-semibold text-stone-700"
+                  >
+                    Phone Number
+                  </label>
+                  <input
+                    id="staff-phone"
+                    type="tel"
+                    maxLength={30}
+                    value={form.phone}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        phone: event.target.value,
+                      }))
+                    }
+                    placeholder="Enter phone number"
+                    className="w-full rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                  />
+                </div>
 
-              <div>
-                <label
-                  htmlFor="staff-role"
-                  className="mb-1.5 block text-sm font-semibold text-stone-700"
-                >
-                  Staff Role *
-                </label>
-                <select
-                  id="staff-role"
-                  value={form.role}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      role: event.target.value as StaffRole,
-                    }))
-                  }
-                  className="w-full rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                >
-                  <option value="EMPLOYEE">Employee</option>
-                  <option value="MANAGER">Manager</option>
-                </select>
-              </div>
+                <div>
+                  <label
+                    htmlFor="staff-role"
+                    className="mb-1.5 block text-sm font-semibold text-stone-700"
+                  >
+                    Staff Role *
+                  </label>
+                  <select
+                    id="staff-role"
+                    value={form.role}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        role: event.target.value as StaffRole,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                  >
+                    <option value="EMPLOYEE">Employee</option>
+                    <option value="MANAGER">Manager</option>
+                  </select>
+                </div>
 
-              <div>
-                <label
-                  htmlFor="staff-password"
-                  className="mb-1.5 block text-sm font-semibold text-stone-700"
-                >
-                  Password {editingStaff ? "(Optional)" : "*"}
-                </label>
-                <input
-                  id="staff-password"
-                  type="password"
-                  required={!editingStaff}
-                  minLength={8}
-                  maxLength={72}
-                  autoComplete="new-password"
-                  value={form.password}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      password: event.target.value,
-                    }))
-                  }
-                  placeholder={
-                    editingStaff
-                      ? "Leave blank to keep current password"
-                      : "Minimum 8 characters"
-                  }
-                  className="w-full rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                />
-                {editingStaff && (
-                  <p className="mt-1.5 text-xs text-stone-500">
-                    Only enter a password if you want to change it.
-                  </p>
-                )}
-              </div>
+                <div>
+                  <label
+                    htmlFor="staff-password"
+                    className="mb-1.5 block text-sm font-semibold text-stone-700"
+                  >
+                    Password {editingStaff ? "(Optional)" : "*"}
+                  </label>
+                  <input
+                    id="staff-password"
+                    type="password"
+                    required={!editingStaff}
+                    minLength={8}
+                    maxLength={72}
+                    autoComplete="new-password"
+                    value={form.password}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        password: event.target.value,
+                      }))
+                    }
+                    placeholder={
+                      editingStaff
+                        ? "Leave blank to keep current password"
+                        : "Minimum 8 characters"
+                    }
+                    className="w-full rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                  />
+                  {editingStaff && (
+                    <p className="mt-1.5 text-xs text-stone-500">
+                      Only enter a password if you want to change it.
+                    </p>
+                  )}
+                </div>
+              </fieldset>
 
               {message && message.type === "error" && (
-                <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+                >
                   <AlertCircle size={17} className="mt-0.5 shrink-0" />
                   {message.text}
                 </div>
@@ -978,16 +1107,21 @@ export default function AdminStaffPage() {
         <div
           className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-black/50 p-4"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
-              setDetailsOpen(false);
-              setSelectedStaff(null);
-            }
+            if (event.target === event.currentTarget) closeDetails();
           }}
         >
-          <div className="my-auto w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="staff-details-title"
+            className="my-auto w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-stone-200 px-6 py-5">
               <div>
-                <h3 className="text-lg font-bold text-stone-900">
+                <h3
+                  id="staff-details-title"
+                  className="text-lg font-bold text-stone-900"
+                >
                   Staff Details
                 </h3>
                 <p className="mt-1 text-sm text-stone-500">
@@ -997,10 +1131,7 @@ export default function AdminStaffPage() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setDetailsOpen(false);
-                  setSelectedStaff(null);
-                }}
+                onClick={closeDetails}
                 aria-label="Close details"
                 className="rounded-lg p-2 text-stone-500 hover:bg-stone-100"
               >
@@ -1076,8 +1207,9 @@ export default function AdminStaffPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setDetailsOpen(false);
-                        openEditModal(selectedStaff);
+                        const member = selectedStaff;
+                        closeDetails();
+                        openEditModal(member);
                       }}
                       className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-orange-700"
                     >

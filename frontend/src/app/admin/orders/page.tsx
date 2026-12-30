@@ -69,20 +69,24 @@ const STATUS_OPTIONS = [
   "CANCELLED",
 ];
 
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
 function formatCurrency(amount: number | string) {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(amount));
+  return currencyFormatter.format(Number(amount));
 }
 
 function formatDate(date: string) {
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(date));
+  return dateFormatter.format(new Date(date));
 }
 
 function formatStatus(status: string) {
@@ -124,7 +128,6 @@ function getPaymentStyle(status: string) {
       return "bg-red-100 text-red-700";
 
     case "REFUND_PENDING":
-    case "REFUND_PENDING":
     case "PENDING":
     case "COD_PENDING":
       return "bg-amber-100 text-amber-700";
@@ -147,41 +150,8 @@ export default function AdminOrdersPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchOrders = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(null);
-
-      const params = new URLSearchParams({
-        page: String(page),
-        limit: "10",
-      });
-
-      if (search.trim()) {
-        params.set("search", search.trim());
-      }
-
-      if (status !== "ALL") {
-        params.set("status", status);
-      }
-
-      const response = await apiRequest<OrdersResponse>(
-        `/admin/orders?${params.toString()}`,
-      );
-
-      setOrders(response.orders);
-      setPagination(response.pagination);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load orders.");
-    } finally {
-      setLoading(false);
-    }
-  }, [page, search, status]);
-
-  useEffect(() => {
-    let isActive = true;
-
-    const loadOrders = async () => {
+  const fetchOrders = useCallback(
+    async (signal?: AbortSignal) => {
       try {
         setLoading(true);
         setError(null);
@@ -191,8 +161,10 @@ export default function AdminOrdersPage() {
           limit: "10",
         });
 
-        if (search.trim()) {
-          params.set("search", search.trim());
+        const trimmedSearch = search.trim();
+
+        if (trimmedSearch) {
+          params.set("search", trimmedSearch);
         }
 
         if (status !== "ALL") {
@@ -201,31 +173,41 @@ export default function AdminOrdersPage() {
 
         const response = await apiRequest<OrdersResponse>(
           `/admin/orders?${params.toString()}`,
+          { signal },
         );
 
-        if (isActive) {
+        if (!signal?.aborted) {
           setOrders(response.orders);
           setPagination(response.pagination);
         }
       } catch (err) {
-        if (isActive) {
+        if (!signal?.aborted) {
           setError(
             err instanceof Error ? err.message : "Unable to load orders.",
           );
         }
       } finally {
-        if (isActive) {
+        if (!signal?.aborted) {
           setLoading(false);
         }
       }
-    };
+    },
+    [page, search, status],
+  );
 
-    void loadOrders();
+  useEffect(() => {
+    const controller = new AbortController();
+
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchOrders(controller.signal);
+      }
+    });
 
     return () => {
-      isActive = false;
+      controller.abort();
     };
-  }, [page, search, status]);
+  }, [fetchOrders]);
 
   const handleSearchChange = (value: string) => {
     setSearch(value);

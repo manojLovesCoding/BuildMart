@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   Store,
   Building2,
@@ -95,6 +101,37 @@ const inputClass =
 
 const labelClass = "mb-1.5 block text-sm font-semibold text-stone-700";
 
+function settingsToForm(settings: StoreSettings): SettingsForm {
+  return {
+    storeName: settings.storeName,
+    businessName: settings.businessName || "",
+    email: settings.email || "",
+    phone: settings.phone || "",
+    addressLine: settings.addressLine || "",
+    city: settings.city || "",
+    state: settings.state || "",
+    postalCode: settings.postalCode || "",
+    country: settings.country,
+    gstin: settings.gstin || "",
+    gstRate: String(settings.gstRate),
+    deliveryCharge: String(settings.deliveryCharge),
+    allowHomeDelivery: settings.allowHomeDelivery,
+    allowStorePickup: settings.allowStorePickup,
+    isStoreOpen: settings.isStoreOpen,
+    currency: settings.currency,
+    timezone: settings.timezone,
+  };
+}
+
+function isValidTimezone(timezone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function SectionHeading({
   icon: Icon,
   title,
@@ -109,7 +146,6 @@ function SectionHeading({
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-orange-600">
         <Icon size={20} />
       </div>
-
       <div>
         <h3 className="font-semibold text-stone-900">{title}</h3>
         <p className="mt-1 text-sm text-stone-500">{description}</p>
@@ -145,7 +181,6 @@ function FormField({
         {label}
         {required ? " *" : ""}
       </label>
-
       <input
         id={id}
         type={type}
@@ -156,7 +191,6 @@ function FormField({
         onChange={(event) => onChange(event.target.value)}
         className={inputClass}
       />
-
       {hint && <p className="mt-1 text-xs text-stone-400">{hint}</p>}
     </div>
   );
@@ -167,24 +201,30 @@ function ToggleField({
   description,
   checked,
   onChange,
+  disabled = false,
 }: {
   title: string;
   description: string;
   checked: boolean;
   onChange: (value: boolean) => void;
+  disabled?: boolean;
 }) {
   return (
-    <label className="flex cursor-pointer items-start justify-between gap-4 rounded-xl border border-stone-200 p-4 transition hover:border-orange-200">
+    <label
+      className={`flex items-start justify-between gap-4 rounded-xl border border-stone-200 p-4 transition hover:border-orange-200 ${
+        disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+      }`}
+    >
       <span>
         <span className="block text-sm font-semibold text-stone-800">
           {title}
         </span>
         <span className="mt-1 block text-xs text-stone-500">{description}</span>
       </span>
-
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
         className="mt-1 h-5 w-5 shrink-0 cursor-pointer accent-orange-600"
       />
@@ -198,60 +238,57 @@ export default function AdminSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
-  const [refreshKey, setRefreshKey] = useState(0);
+
+  const loadControllerRef = useRef<AbortController | null>(null);
+  const saveInProgressRef = useRef(false);
+  const mountedRef = useRef(false);
+
+  const loadSettings = useCallback(async () => {
+    loadControllerRef.current?.abort();
+
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
+
+    setLoading(true);
+    setError("");
+    setSuccessMessage("");
+
+    try {
+      const response = await apiRequest<SettingsResponse>("/admin/settings", {
+        signal: controller.signal,
+      });
+
+      if (controller.signal.aborted || !mountedRef.current) return;
+
+      setForm(settingsToForm(response.settings));
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current) return;
+
+      setError(
+        err instanceof Error ? err.message : "Unable to load store settings.",
+      );
+    } finally {
+      if (!controller.signal.aborted && mountedRef.current) {
+        setLoading(false);
+        loadControllerRef.current = null;
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
+    mountedRef.current = true;
 
-    const loadSettings = async () => {
-      setLoading(true);
-      setError("");
-
-      try {
-        const response = await apiRequest<SettingsResponse>("/admin/settings");
-
-        if (!active) return;
-
-        const settings = response.settings;
-
-        setForm({
-          storeName: settings.storeName,
-          businessName: settings.businessName || "",
-          email: settings.email || "",
-          phone: settings.phone || "",
-          addressLine: settings.addressLine || "",
-          city: settings.city || "",
-          state: settings.state || "",
-          postalCode: settings.postalCode || "",
-          country: settings.country,
-          gstin: settings.gstin || "",
-          gstRate: String(settings.gstRate),
-          deliveryCharge: String(settings.deliveryCharge),
-          allowHomeDelivery: settings.allowHomeDelivery,
-          allowStorePickup: settings.allowStorePickup,
-          isStoreOpen: settings.isStoreOpen,
-          currency: settings.currency,
-          timezone: settings.timezone,
-        });
-      } catch (err) {
-        if (!active) return;
-
-        setError(
-          err instanceof Error ? err.message : "Unable to load store settings.",
-        );
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
-      }
-    };
-
-    void loadSettings();
+    const timeoutId = window.setTimeout(() => {
+      void loadSettings();
+    }, 0);
 
     return () => {
-      active = false;
+      mountedRef.current = false;
+      window.clearTimeout(timeoutId);
+      loadControllerRef.current?.abort();
+      loadControllerRef.current = null;
     };
-  }, [refreshKey]);
+  }, [loadSettings]);
 
   const updateField = <K extends keyof SettingsForm>(
     field: K,
@@ -261,15 +298,20 @@ export default function AdminSettingsPage() {
       ...current,
       [field]: value,
     }));
+
+    setError("");
+    setSuccessMessage("");
   };
 
   const handleRefresh = () => {
-    setSuccessMessage("");
-    setRefreshKey((current) => current + 1);
+    if (loading || saving) return;
+    void loadSettings();
   };
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (saveInProgressRef.current) return;
 
     setError("");
     setSuccessMessage("");
@@ -286,6 +328,11 @@ export default function AdminSettingsPage() {
 
     if (!country || !timezone) {
       setError("Country and timezone are required.");
+      return;
+    }
+
+    if (!isValidTimezone(timezone)) {
+      setError("Please enter a valid IANA timezone, such as Asia/Kolkata.");
       return;
     }
 
@@ -347,9 +394,10 @@ export default function AdminSettingsPage() {
       timezone,
     };
 
-    try {
-      setSaving(true);
+    saveInProgressRef.current = true;
+    setSaving(true);
 
+    try {
       const response = await apiRequest<SettingsMutationResponse>(
         "/admin/settings",
         {
@@ -358,43 +406,29 @@ export default function AdminSettingsPage() {
         },
       );
 
-      const settings = response.settings;
+      if (!mountedRef.current) return;
 
-      setForm({
-        storeName: settings.storeName,
-        businessName: settings.businessName || "",
-        email: settings.email || "",
-        phone: settings.phone || "",
-        addressLine: settings.addressLine || "",
-        city: settings.city || "",
-        state: settings.state || "",
-        postalCode: settings.postalCode || "",
-        country: settings.country,
-        gstin: settings.gstin || "",
-        gstRate: String(settings.gstRate),
-        deliveryCharge: String(settings.deliveryCharge),
-        allowHomeDelivery: settings.allowHomeDelivery,
-        allowStorePickup: settings.allowStorePickup,
-        isStoreOpen: settings.isStoreOpen,
-        currency: settings.currency,
-        timezone: settings.timezone,
-      });
-
+      setForm(settingsToForm(response.settings));
       setSuccessMessage(
         response.message || "Store settings updated successfully.",
       );
     } catch (err) {
+      if (!mountedRef.current) return;
+
       setError(
         err instanceof Error ? err.message : "Unable to save store settings.",
       );
     } finally {
-      setSaving(false);
+      saveInProgressRef.current = false;
+
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Page heading */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h2 className="text-2xl font-bold text-stone-900">Store Settings</h2>
@@ -414,16 +448,21 @@ export default function AdminSettingsPage() {
         </button>
       </div>
 
-      {/* Feedback */}
       {successMessage && (
-        <div className="flex items-start gap-3 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+        <div
+          role="status"
+          className="flex items-start gap-3 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700"
+        >
           <CheckCircle2 size={19} className="shrink-0" />
           <p>{successMessage}</p>
         </div>
       )}
 
       {error && (
-        <div className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+        >
           <AlertCircle size={19} className="shrink-0" />
           <div className="flex-1">
             <p className="font-semibold">Settings error</p>
@@ -443,7 +482,6 @@ export default function AdminSettingsPage() {
         </div>
       ) : !error || form.storeName ? (
         <form onSubmit={handleSave} className="space-y-5">
-          {/* Store profile */}
           <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6">
             <SectionHeading
               icon={Store}
@@ -493,7 +531,6 @@ export default function AdminSettingsPage() {
             </div>
           </section>
 
-          {/* Business address */}
           <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6">
             <SectionHeading
               icon={MapPin}
@@ -548,7 +585,6 @@ export default function AdminSettingsPage() {
             </div>
           </section>
 
-          {/* Tax configuration */}
           <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6">
             <SectionHeading
               icon={Receipt}
@@ -581,14 +617,12 @@ export default function AdminSettingsPage() {
             <div className="mt-4 rounded-xl bg-orange-50 p-4 text-sm text-orange-800">
               <p className="font-semibold">Tax configuration</p>
               <p className="mt-1 text-xs leading-5">
-                The configured GST rate is stored as a percentage. We will
-                connect this value to checkout calculations in a separate
-                integration step.
+                The configured GST rate is used in customer checkout
+                calculations.
               </p>
             </div>
           </section>
 
-          {/* Delivery configuration */}
           <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6">
             <SectionHeading
               icon={Truck}
@@ -610,7 +644,6 @@ export default function AdminSettingsPage() {
             </div>
           </section>
 
-          {/* Fulfillment */}
           <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6">
             <SectionHeading
               icon={Building2}
@@ -623,6 +656,7 @@ export default function AdminSettingsPage() {
                 title="Home Delivery"
                 description="Allow customers to receive orders at their address."
                 checked={form.allowHomeDelivery}
+                disabled={saving}
                 onChange={(value) => updateField("allowHomeDelivery", value)}
               />
 
@@ -630,6 +664,7 @@ export default function AdminSettingsPage() {
                 title="Store Pickup"
                 description="Allow customers to collect orders from the store."
                 checked={form.allowStorePickup}
+                disabled={saving}
                 onChange={(value) => updateField("allowStorePickup", value)}
               />
             </div>
@@ -641,7 +676,6 @@ export default function AdminSettingsPage() {
             )}
           </section>
 
-          {/* Store preferences */}
           <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6">
             <SectionHeading
               icon={SlidersHorizontal}
@@ -654,6 +688,7 @@ export default function AdminSettingsPage() {
                 title="Store Open"
                 description="Indicates whether the store is currently accepting orders."
                 checked={form.isStoreOpen}
+                disabled={saving}
                 onChange={(value) => updateField("isStoreOpen", value)}
               />
             </div>
@@ -669,7 +704,7 @@ export default function AdminSettingsPage() {
                 placeholder="INR"
                 required
                 maxLength={3}
-                hint="Use a three-letter ISO currency code."
+                hint="Use a three-letter ISO currency code. Payment gateway transactions remain in INR."
               />
 
               <FormField
@@ -685,7 +720,6 @@ export default function AdminSettingsPage() {
             </div>
           </section>
 
-          {/* Save */}
           <div className="sticky bottom-4 z-20 flex flex-col justify-between gap-3 rounded-2xl border border-stone-200 bg-white/95 p-4 shadow-lg backdrop-blur sm:flex-row sm:items-center">
             <p className="text-xs text-stone-500">
               Changes are saved to your BuildMart database.
@@ -693,7 +727,8 @@ export default function AdminSettingsPage() {
 
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || loading}
+              aria-busy={saving}
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {saving ? (
@@ -701,7 +736,6 @@ export default function AdminSettingsPage() {
               ) : (
                 <Save size={17} />
               )}
-
               {saving ? "Saving Settings..." : "Save Settings"}
             </button>
           </div>

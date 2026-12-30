@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import {
   Plus,
@@ -65,19 +65,22 @@ const EMPTY_FORM: CategoryForm = {
   image: "",
 };
 
+const inputClass =
+  "w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100";
+
+const initialPagination: Pagination = {
+  page: 1,
+  limit: ITEMS_PER_PAGE,
+  total: 0,
+  totalPages: 0,
+};
+
 export default function AdminCategoriesPage() {
   const [categories, setCategories] = useState<Category[]>([]);
-
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("ALL");
   const [currentPage, setCurrentPage] = useState(1);
-
-  const [pagination, setPagination] = useState<Pagination>({
-    page: 1,
-    limit: ITEMS_PER_PAGE,
-    total: 0,
-    totalPages: 0,
-  });
+  const [pagination, setPagination] = useState<Pagination>(initialPagination);
 
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -90,56 +93,64 @@ export default function AdminCategoriesPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
-
   const [form, setForm] = useState<CategoryForm>(EMPTY_FORM);
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
+  const savingRef = useRef(false);
+  const statusUpdatingRef = useRef<string | null>(null);
+
+  // Fetch categories whenever search, status, page, or refresh changes.
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
 
     const loadCategories = async () => {
       setLoading(true);
+      setError("");
 
       try {
-        setError("");
-
         const params = new URLSearchParams({
           page: String(currentPage),
           limit: String(ITEMS_PER_PAGE),
           status,
         });
 
-        if (search.trim()) {
-          params.set("search", search.trim());
+        const trimmedSearch = search.trim();
+
+        if (trimmedSearch) {
+          params.set("search", trimmedSearch);
         }
 
         const response = await apiRequest<CategoriesResponse>(
           `/admin/categories?${params.toString()}`,
+          { signal: controller.signal },
         );
 
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         setCategories(response.categories);
         setPagination(response.pagination);
       } catch (err) {
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         setError(
           err instanceof Error ? err.message : "Unable to load categories.",
         );
       } finally {
-        if (active) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
     };
 
-    void loadCategories();
+    // Defer state updates to avoid synchronous updates inside the effect.
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadCategories();
+      }
+    });
 
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [search, status, currentPage, refreshKey]);
 
   const handleSearchChange = (value: string) => {
@@ -157,10 +168,13 @@ export default function AdminCategoriesPage() {
   };
 
   const handlePageChange = (page: number) => {
+    if (page < 1 || page > pagination.totalPages || loading) return;
     setCurrentPage(page);
   };
 
   const openCreateModal = () => {
+    if (savingRef.current) return;
+
     setEditingCategory(null);
     setForm(EMPTY_FORM);
     setFormError("");
@@ -170,8 +184,9 @@ export default function AdminCategoriesPage() {
   };
 
   const openEditModal = (category: Category) => {
-    setEditingCategory(category);
+    if (savingRef.current) return;
 
+    setEditingCategory(category);
     setForm({
       name: category.name,
       slug: category.slug,
@@ -186,7 +201,7 @@ export default function AdminCategoriesPage() {
   };
 
   const closeModal = () => {
-    if (saving) return;
+    if (savingRef.current) return;
 
     setModalOpen(false);
     setEditingCategory(null);
@@ -204,11 +219,16 @@ export default function AdminCategoriesPage() {
   const handleSaveCategory = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
+    if (savingRef.current) return;
+
     setFormError("");
     setActionError("");
     setSuccessMessage("");
 
     const name = form.name.trim();
+    const description = form.description.trim();
+    const image = form.image.trim();
+    const slug = form.slug.trim();
 
     if (!name) {
       setFormError("Category name is required.");
@@ -220,17 +240,17 @@ export default function AdminCategoriesPage() {
       return;
     }
 
-    if (form.description.trim().length > 1000) {
+    if (description.length > 1000) {
       setFormError("Description cannot exceed 1000 characters.");
       return;
     }
 
-    if (form.image.trim()) {
+    if (image) {
       try {
-        const imageUrl = new URL(form.image.trim());
+        const imageUrl = new URL(image);
 
         if (!["http:", "https:"].includes(imageUrl.protocol)) {
-          throw new Error();
+          throw new Error("Invalid protocol");
         }
       } catch {
         setFormError("Please enter a valid HTTP or HTTPS image URL.");
@@ -240,35 +260,33 @@ export default function AdminCategoriesPage() {
 
     const payload = {
       name,
-      slug: form.slug.trim() || undefined,
-      description: form.description.trim() || null,
-      image: form.image.trim() || null,
+      slug: slug || undefined,
+      description: description || null,
+      image: image || null,
     };
 
+    savingRef.current = true;
+    setSaving(true);
+
     try {
-      setSaving(true);
+      const isEditing = Boolean(editingCategory);
 
-      if (editingCategory) {
-        const response = await apiRequest<CategoryMutationResponse>(
-          `/admin/categories/${editingCategory.id}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify(payload),
-          },
-        );
+      const response = await apiRequest<CategoryMutationResponse>(
+        isEditing
+          ? `/admin/categories/${encodeURIComponent(editingCategory!.id)}`
+          : "/admin/categories",
+        {
+          method: isEditing ? "PATCH" : "POST",
+          body: JSON.stringify(payload),
+        },
+      );
 
-        setSuccessMessage(response.message || "Category updated successfully.");
-      } else {
-        const response = await apiRequest<CategoryMutationResponse>(
-          "/admin/categories",
-          {
-            method: "POST",
-            body: JSON.stringify(payload),
-          },
-        );
-
-        setSuccessMessage(response.message || "Category created successfully.");
-      }
+      setSuccessMessage(
+        response.message ||
+          (isEditing
+            ? "Category updated successfully."
+            : "Category created successfully."),
+      );
 
       setModalOpen(false);
       setEditingCategory(null);
@@ -280,11 +298,14 @@ export default function AdminCategoriesPage() {
         err instanceof Error ? err.message : "Unable to save category.",
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   const handleToggleStatus = async (category: Category) => {
+    if (statusUpdatingRef.current) return;
+
     const action = category.isActive ? "deactivate" : "activate";
 
     const confirmed = window.confirm(
@@ -295,13 +316,14 @@ export default function AdminCategoriesPage() {
 
     if (!confirmed) return;
 
-    try {
-      setActionError("");
-      setSuccessMessage("");
-      setStatusUpdatingId(category.id);
+    statusUpdatingRef.current = category.id;
+    setStatusUpdatingId(category.id);
+    setActionError("");
+    setSuccessMessage("");
 
+    try {
       const response = await apiRequest<CategoryMutationResponse>(
-        `/admin/categories/${category.id}/status`,
+        `/admin/categories/${encodeURIComponent(category.id)}/status`,
         {
           method: "PATCH",
           body: JSON.stringify({
@@ -331,6 +353,7 @@ export default function AdminCategoriesPage() {
         err instanceof Error ? err.message : `Unable to ${action} category.`,
       );
     } finally {
+      statusUpdatingRef.current = null;
       setStatusUpdatingId(null);
     }
   };
@@ -345,13 +368,10 @@ export default function AdminCategoriesPage() {
 
   const activeCount = categories.filter((category) => category.isActive).length;
 
-  const inactiveCount = categories.filter(
-    (category) => !category.isActive,
-  ).length;
+  const inactiveCount = categories.length - activeCount;
 
   return (
     <div className="space-y-6">
-      {/* Page heading */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h2 className="text-2xl font-bold text-stone-900">Categories</h2>
@@ -365,6 +385,7 @@ export default function AdminCategoriesPage() {
             type="button"
             onClick={handleRefresh}
             disabled={loading}
+            aria-label="Refresh categories"
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
           >
             <RefreshCw size={17} className={loading ? "animate-spin" : ""} />
@@ -382,7 +403,6 @@ export default function AdminCategoriesPage() {
         </div>
       </div>
 
-      {/* Summary */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <div className="flex items-center justify-between">
@@ -392,7 +412,6 @@ export default function AdminCategoriesPage() {
                 {pagination.total}
               </p>
             </div>
-
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-orange-50 text-orange-600">
               <Tags size={23} />
             </div>
@@ -416,7 +435,6 @@ export default function AdminCategoriesPage() {
         </div>
       </div>
 
-      {/* Search and filters */}
       <div className="rounded-2xl border border-stone-200 bg-white p-4 sm:p-5">
         <div className="mb-4 flex items-center justify-between">
           <h3 className="font-semibold text-stone-900">Search and Filters</h3>
@@ -439,20 +457,21 @@ export default function AdminCategoriesPage() {
               size={18}
               className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400"
             />
-
             <input
               type="search"
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search category name or slug..."
-              className="w-full rounded-xl border border-stone-300 py-2.5 pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+              aria-label="Search categories"
+              className={`${inputClass} pl-10`}
             />
           </div>
 
           <select
             value={status}
             onChange={(event) => handleStatusChange(event.target.value)}
-            className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+            aria-label="Filter categories by status"
+            className={`${inputClass} bg-white`}
           >
             <option value="ALL">All Categories</option>
             <option value="ACTIVE">Active Only</option>
@@ -461,7 +480,6 @@ export default function AdminCategoriesPage() {
         </div>
       </div>
 
-      {/* Success message */}
       {successMessage && (
         <div className="flex items-start justify-between gap-3 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700">
           <p>{successMessage}</p>
@@ -475,7 +493,6 @@ export default function AdminCategoriesPage() {
         </div>
       )}
 
-      {/* Action error */}
       {actionError && (
         <div className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           <p>{actionError}</p>
@@ -489,7 +506,6 @@ export default function AdminCategoriesPage() {
         </div>
       )}
 
-      {/* Category table */}
       <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white">
         <div className="flex flex-col justify-between gap-2 border-b border-stone-200 px-5 py-4 sm:flex-row sm:items-center">
           <div>
@@ -509,7 +525,6 @@ export default function AdminCategoriesPage() {
           <div className="m-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
             <p className="font-semibold">Unable to load categories</p>
             <p className="mt-1">{error}</p>
-
             <button
               type="button"
               onClick={handleRefresh}
@@ -521,7 +536,7 @@ export default function AdminCategoriesPage() {
         )}
 
         {!error && loading && (
-          <div className="space-y-4 p-6">
+          <div className="space-y-4 p-6" aria-label="Loading categories">
             {[1, 2, 3, 4].map((item) => (
               <div
                 key={item}
@@ -611,7 +626,6 @@ export default function AdminCategoriesPage() {
                             <p className="max-w-[250px] truncate text-sm font-semibold text-stone-900">
                               {category.name}
                             </p>
-
                             <p className="mt-1 max-w-[250px] truncate text-xs text-stone-500">
                               {category.description || "No description"}
                             </p>
@@ -658,7 +672,10 @@ export default function AdminCategoriesPage() {
                           <button
                             type="button"
                             onClick={() => void handleToggleStatus(category)}
-                            disabled={statusUpdatingId === category.id}
+                            disabled={
+                              statusUpdatingId === category.id ||
+                              statusUpdatingId !== null
+                            }
                             title={
                               category.isActive
                                 ? "Deactivate category"
@@ -669,6 +686,7 @@ export default function AdminCategoriesPage() {
                                 ? `Deactivate ${category.name}`
                                 : `Activate ${category.name}`
                             }
+                            aria-busy={statusUpdatingId === category.id}
                             className={`rounded-lg border p-2 transition disabled:cursor-not-allowed disabled:opacity-50 ${
                               category.isActive
                                 ? "border-stone-200 text-stone-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
@@ -689,10 +707,13 @@ export default function AdminCategoriesPage() {
               </table>
             </div>
 
-            {/* Pagination */}
             <div className="flex flex-col justify-between gap-3 border-t border-stone-200 px-5 py-4 sm:flex-row sm:items-center">
               <p className="text-sm text-stone-500">
-                Showing {(pagination.page - 1) * pagination.limit + 1} to{" "}
+                Showing{" "}
+                {pagination.total === 0
+                  ? 0
+                  : (pagination.page - 1) * pagination.limit + 1}{" "}
+                to{" "}
                 {Math.min(pagination.page * pagination.limit, pagination.total)}{" "}
                 of {pagination.total} categories
               </p>
@@ -727,7 +748,6 @@ export default function AdminCategoriesPage() {
         )}
       </div>
 
-      {/* Create / Edit modal */}
       {modalOpen && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-black/50 p-4"
@@ -737,13 +757,20 @@ export default function AdminCategoriesPage() {
             }
           }}
         >
-          <div className="my-auto w-full max-w-xl rounded-2xl bg-white shadow-2xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="category-modal-title"
+            className="my-auto w-full max-w-xl rounded-2xl bg-white shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-stone-200 px-6 py-5">
               <div>
-                <h3 className="text-lg font-bold text-stone-900">
+                <h3
+                  id="category-modal-title"
+                  className="text-lg font-bold text-stone-900"
+                >
                   {editingCategory ? "Edit Category" : "Create Category"}
                 </h3>
-
                 <p className="mt-1 text-sm text-stone-500">
                   {editingCategory
                     ? "Update your category information."
@@ -762,8 +789,8 @@ export default function AdminCategoriesPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSaveCategory}>
-              <div className="space-y-4 px-6 py-5">
+            <form onSubmit={handleSaveCategory} aria-busy={saving}>
+              <fieldset disabled={saving} className="space-y-4 px-6 py-5">
                 <div>
                   <label
                     htmlFor="category-name"
@@ -771,7 +798,6 @@ export default function AdminCategoriesPage() {
                   >
                     Category Name *
                   </label>
-
                   <input
                     id="category-name"
                     type="text"
@@ -782,7 +808,7 @@ export default function AdminCategoriesPage() {
                       handleFormChange("name", event.target.value)
                     }
                     placeholder="e.g. Plywood"
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                    className={inputClass}
                   />
                 </div>
 
@@ -793,7 +819,6 @@ export default function AdminCategoriesPage() {
                   >
                     Slug
                   </label>
-
                   <input
                     id="category-slug"
                     type="text"
@@ -802,9 +827,8 @@ export default function AdminCategoriesPage() {
                       handleFormChange("slug", event.target.value)
                     }
                     placeholder="Auto-generated if left empty"
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                    className={inputClass}
                   />
-
                   <p className="mt-1 text-xs text-stone-400">
                     A unique slug will be generated by the server if omitted.
                   </p>
@@ -817,7 +841,6 @@ export default function AdminCategoriesPage() {
                   >
                     Description
                   </label>
-
                   <textarea
                     id="category-description"
                     rows={3}
@@ -827,7 +850,7 @@ export default function AdminCategoriesPage() {
                       handleFormChange("description", event.target.value)
                     }
                     placeholder="Describe this category..."
-                    className="w-full resize-y rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                    className={`${inputClass} resize-y`}
                   />
                 </div>
 
@@ -838,7 +861,6 @@ export default function AdminCategoriesPage() {
                   >
                     Image URL
                   </label>
-
                   <input
                     id="category-image"
                     type="url"
@@ -847,13 +869,13 @@ export default function AdminCategoriesPage() {
                       handleFormChange("image", event.target.value)
                     }
                     placeholder="https://example.com/category.jpg"
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                    className={inputClass}
                   />
 
                   {form.image.trim() && (
                     <div className="mt-3 flex items-center gap-3 rounded-xl border border-stone-200 p-3">
                       <Image
-                        src={form.image}
+                        src={form.image.trim()}
                         alt="Category preview"
                         width={64}
                         height={64}
@@ -863,7 +885,6 @@ export default function AdminCategoriesPage() {
                           event.currentTarget.style.display = "none";
                         }}
                       />
-
                       <p className="break-all text-xs text-stone-500">
                         Image preview
                       </p>
@@ -872,11 +893,14 @@ export default function AdminCategoriesPage() {
                 </div>
 
                 {formError && (
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+                  >
                     {formError}
                   </div>
                 )}
-              </div>
+              </fieldset>
 
               <div className="flex flex-col-reverse gap-2 border-t border-stone-200 px-6 py-4 sm:flex-row sm:justify-end">
                 <button
@@ -894,7 +918,6 @@ export default function AdminCategoriesPage() {
                   className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {saving && <RefreshCw size={16} className="animate-spin" />}
-
                   {saving
                     ? "Saving..."
                     : editingCategory

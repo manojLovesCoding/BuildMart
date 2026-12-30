@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -297,6 +297,25 @@ function buildDateQuery(startDate: string, endDate: string) {
   return query ? `?${query}` : "";
 }
 
+function isValidDateRange(startDate: string, endDate: string) {
+  if (!startDate || !endDate) return true;
+
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const end = new Date(`${endDate}T00:00:00Z`);
+
+  if (
+    Number.isNaN(start.getTime()) ||
+    Number.isNaN(end.getTime()) ||
+    start > end
+  ) {
+    return false;
+  }
+
+  const days = (end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000);
+
+  return days <= 366;
+}
+
 function downloadCSV(
   filename: string,
   headers: string[],
@@ -429,68 +448,103 @@ export default function AdminReportsPage() {
   // Report fetching
   // ---------------------------------------------------------------------------
 
-  // Stable loader: accepts the dates explicitly so the initial-load effect
-  // does not need to depend on the editable date input state.
-  const loadReports = useCallback(async (fromDate: string, toDate: string) => {
-    setLoading(true);
-    setError(null);
+  const activeRequestRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
 
-    try {
-      const query = buildDateQuery(fromDate, toDate);
+  const loadReports = useCallback(
+    async (fromDate: string, toDate: string, showLoading = true) => {
+      activeRequestRef.current?.abort();
 
-      const [
-        overviewResponse,
-        salesResponse,
-        ordersResponse,
-        inventoryResponse,
-        purchasesResponse,
-        customersResponse,
-      ] = await Promise.all([
-        apiRequest<ReportResponse<{ overview: OverviewData }>>(
-          `/admin/reports/overview${query}`,
-        ),
+      const controller = new AbortController();
+      activeRequestRef.current = controller;
 
-        apiRequest<ReportResponse<{ sales: SalesData }>>(
-          `/admin/reports/sales${query}`,
-        ),
+      const requestId = ++requestIdRef.current;
 
-        apiRequest<ReportResponse<{ orders: OrdersData }>>(
-          `/admin/reports/orders${query}`,
-        ),
+      if (showLoading) {
+        setLoading(true);
+      }
 
-        apiRequest<ReportResponse<{ inventory: InventoryData }>>(
-          "/admin/reports/inventory",
-        ),
+      setError(null);
 
-        apiRequest<ReportResponse<{ purchases: PurchasesData }>>(
-          `/admin/reports/purchases${query}`,
-        ),
+      try {
+        const query = buildDateQuery(fromDate, toDate);
 
-        apiRequest<ReportResponse<{ customers: CustomersData }>>(
-          `/admin/reports/customers${query}`,
-        ),
-      ]);
+        const requestOptions = {
+          signal: controller.signal,
+        };
 
-      setReports({
-        overview: overviewResponse.overview,
-        sales: salesResponse.sales,
-        orders: ordersResponse.orders,
-        inventory: inventoryResponse.inventory,
-        purchases: purchasesResponse.purchases,
-        customers: customersResponse.customers,
-      });
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load reports. Please try again.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+        const [
+          overviewResponse,
+          salesResponse,
+          ordersResponse,
+          inventoryResponse,
+          purchasesResponse,
+          customersResponse,
+        ] = await Promise.all([
+          apiRequest<ReportResponse<{ overview: OverviewData }>>(
+            `/admin/reports/overview${query}`,
+            requestOptions,
+          ),
 
-  // Load all reports once when the page initially mounts.
+          apiRequest<ReportResponse<{ sales: SalesData }>>(
+            `/admin/reports/sales${query}`,
+            requestOptions,
+          ),
+
+          apiRequest<ReportResponse<{ orders: OrdersData }>>(
+            `/admin/reports/orders${query}`,
+            requestOptions,
+          ),
+
+          apiRequest<ReportResponse<{ inventory: InventoryData }>>(
+            "/admin/reports/inventory",
+            requestOptions,
+          ),
+
+          apiRequest<ReportResponse<{ purchases: PurchasesData }>>(
+            `/admin/reports/purchases${query}`,
+            requestOptions,
+          ),
+
+          apiRequest<ReportResponse<{ customers: CustomersData }>>(
+            `/admin/reports/customers${query}`,
+            requestOptions,
+          ),
+        ]);
+
+        if (controller.signal.aborted || requestId !== requestIdRef.current) {
+          return;
+        }
+
+        setReports({
+          overview: overviewResponse.overview,
+          sales: salesResponse.sales,
+          orders: ordersResponse.orders,
+          inventory: inventoryResponse.inventory,
+          purchases: purchasesResponse.purchases,
+          customers: customersResponse.customers,
+        });
+      } catch (err) {
+        if (controller.signal.aborted || requestId !== requestIdRef.current) {
+          return;
+        }
+
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load reports. Please try again.",
+        );
+      } finally {
+        if (!controller.signal.aborted && requestId === requestIdRef.current) {
+          setLoading(false);
+          activeRequestRef.current = null;
+        }
+      }
+    },
+    [],
+  );
+
+  // Initial report loading and request cleanup.
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
       void loadReports("", "");
@@ -498,17 +552,18 @@ export default function AdminReportsPage() {
 
     return () => {
       window.clearTimeout(timeoutId);
+      activeRequestRef.current?.abort();
+      requestIdRef.current += 1;
     };
   }, [loadReports]);
 
-  // Fetch reports using the currently selected date inputs.
   const fetchReports = useCallback(() => {
     void loadReports(startDate, endDate);
   }, [loadReports, startDate, endDate]);
 
   const handleApplyFilters = () => {
-    if (startDate && endDate && startDate > endDate) {
-      setError("Start date cannot be after end date.");
+    if (!isValidDateRange(startDate, endDate)) {
+      setError("Please select a valid date range of no more than 366 days.");
       return;
     }
 
@@ -758,7 +813,7 @@ export default function AdminReportsPage() {
           <button
             type="button"
             onClick={handleApplyFilters}
-            disabled={loading}
+            disabled={loading || !isValidDateRange(startDate, endDate)}
             className="rounded-lg bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:opacity-60"
           >
             Apply filters

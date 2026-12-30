@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
@@ -20,11 +19,7 @@ import {
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 
-type PurchaseStatus =
-  | "DRAFT"
-  | "ORDERED"
-  | "RECEIVED"
-  | "CANCELLED";
+type PurchaseStatus = "DRAFT" | "ORDERED" | "RECEIVED" | "CANCELLED";
 
 type PurchaseSort =
   | "NEWEST"
@@ -60,6 +55,9 @@ type PurchaseListResponse = {
   };
 };
 
+const ITEMS_PER_PAGE = 10;
+const SEARCH_DEBOUNCE_MS = 300;
+
 const statusOptions = [
   { value: "ALL", label: "All Statuses" },
   { value: "DRAFT", label: "Draft" },
@@ -68,7 +66,7 @@ const statusOptions = [
   { value: "CANCELLED", label: "Cancelled" },
 ];
 
-const sortOptions = [
+const sortOptions: { value: PurchaseSort; label: string }[] = [
   { value: "NEWEST", label: "Newest First" },
   { value: "OLDEST", label: "Oldest First" },
   { value: "AMOUNT_DESC", label: "Highest Amount" },
@@ -77,19 +75,22 @@ const sortOptions = [
   { value: "PURCHASE_NUMBER_DESC", label: "Purchase Number Z-A" },
 ];
 
-const formatCurrency = (amount: string | number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(amount));
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
 
-const formatDate = (date: string) =>
-  new Date(date).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const formatCurrency = (amount: string | number) =>
+  currencyFormatter.format(Number(amount));
+
+const formatDate = (date: string) => dateFormatter.format(new Date(date));
 
 const getStatusStyle = (status: PurchaseStatus) => {
   switch (status) {
@@ -126,52 +127,68 @@ export default function AdminPurchasesPage() {
   const [sort, setSort] = useState<PurchaseSort>("NEWEST");
 
   const [page, setPage] = useState(1);
-  const [limit] = useState(10);
-
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
 
-  const loadPurchases = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError("");
+  const loadPurchases = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        setLoading(true);
+        setError("");
 
-      const params = new URLSearchParams({
-        search: search.trim(),
-        status,
-        sort,
-        page: String(page),
-        limit: String(limit),
-      });
+        const params = new URLSearchParams({
+          search: search.trim(),
+          status,
+          sort,
+          page: String(page),
+          limit: String(ITEMS_PER_PAGE),
+        });
 
-      const response = await apiRequest<PurchaseListResponse>(
-        `/admin/purchases?${params.toString()}`,
-      );
+        const response = await apiRequest<PurchaseListResponse>(
+          `/admin/purchases?${params.toString()}`,
+          { signal },
+        );
 
-      setPurchases(response.purchases);
-      setTotal(response.pagination.total);
-      setTotalPages(response.pagination.totalPages);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load purchases.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [search, status, sort, page, limit]);
+        if (signal?.aborted) return;
+
+        setPurchases(response.purchases);
+        setTotal(response.pagination.total);
+        setTotalPages(response.pagination.totalPages);
+      } catch (err) {
+        if (signal?.aborted) return;
+
+        setError(
+          err instanceof Error ? err.message : "Unable to load purchases.",
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [search, status, sort, page],
+  );
 
   useEffect(() => {
-    const timeout = window.setTimeout(() => {
-      void loadPurchases();
-    }, 300);
+    const controller = new AbortController();
 
-    return () => window.clearTimeout(timeout);
-  }, [loadPurchases]);
+    const timeout = window.setTimeout(() => {
+      void loadPurchases(controller.signal);
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [loadPurchases, refreshKey]);
+
+  const handleRefresh = () => {
+    setRefreshKey((current) => current + 1);
+  };
 
   const handleStatusChange = (value: string) => {
     setStatus(value);
@@ -188,17 +205,16 @@ export default function AdminPurchasesPage() {
     setPage(1);
   };
 
-  const startRecord = total === 0 ? 0 : (page - 1) * limit + 1;
-  const endRecord = Math.min(page * limit, total);
+  const startRecord = total === 0 ? 0 : (page - 1) * ITEMS_PER_PAGE + 1;
+
+  const endRecord = Math.min(page * ITEMS_PER_PAGE, total);
 
   return (
     <div className="space-y-6">
       {/* Page Header */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <h2 className="text-2xl font-bold text-stone-900">
-            Purchases
-          </h2>
+          <h2 className="text-2xl font-bold text-stone-900">Purchases</h2>
           <p className="mt-1 text-sm text-stone-500">
             Manage supplier purchases and incoming stock.
           </p>
@@ -238,10 +254,12 @@ export default function AdminPurchasesPage() {
                 Products Per Page
               </p>
               <p className="mt-2 text-2xl font-bold text-stone-900">
-                {loading ? "—" : purchases.reduce(
-                  (sum, purchase) => sum + purchase.totalItems,
-                  0,
-                )}
+                {loading
+                  ? "—"
+                  : purchases.reduce(
+                      (sum, purchase) => sum + purchase.totalItems,
+                      0,
+                    )}
               </p>
             </div>
             <div className="rounded-xl bg-blue-100 p-3 text-blue-700">
@@ -255,9 +273,7 @@ export default function AdminPurchasesPage() {
       <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="mb-4 flex items-center gap-2">
           <Filter size={18} className="text-stone-500" />
-          <h3 className="font-semibold text-stone-800">
-            Search and Filters
-          </h3>
+          <h3 className="font-semibold text-stone-800">Search and Filters</h3>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -267,10 +283,11 @@ export default function AdminPurchasesPage() {
               className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400"
             />
             <input
-              type="text"
+              type="search"
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search purchase or supplier..."
+              aria-label="Search purchases"
               className="w-full rounded-xl border border-stone-300 py-3 pl-10 pr-4 text-sm outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -278,6 +295,7 @@ export default function AdminPurchasesPage() {
           <select
             value={status}
             onChange={(event) => handleStatusChange(event.target.value)}
+            aria-label="Filter purchases by status"
             className="rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             {statusOptions.map((option) => (
@@ -290,6 +308,7 @@ export default function AdminPurchasesPage() {
           <select
             value={sort}
             onChange={(event) => handleSortChange(event.target.value)}
+            aria-label="Sort purchases"
             className="rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             {sortOptions.map((option) => (
@@ -303,14 +322,11 @@ export default function AdminPurchasesPage() {
         <div className="mt-4 flex justify-end">
           <button
             type="button"
-            onClick={() => void loadPurchases()}
+            onClick={handleRefresh}
             disabled={loading}
-            className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-stone-600 transition hover:bg-stone-100 disabled:opacity-50"
+            className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-stone-600 transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <RefreshCw
-              size={16}
-              className={loading ? "animate-spin" : ""}
-            />
+            <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
             Refresh
           </button>
         </div>
@@ -318,12 +334,16 @@ export default function AdminPurchasesPage() {
 
       {/* Error */}
       {error && (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+        >
           {error}
           <button
             type="button"
-            onClick={() => void loadPurchases()}
-            className="ml-2 font-semibold underline"
+            onClick={handleRefresh}
+            disabled={loading}
+            className="ml-2 font-semibold underline disabled:opacity-50"
           >
             Try again
           </button>
@@ -334,9 +354,7 @@ export default function AdminPurchasesPage() {
       <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
         <div className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
           <div>
-            <h3 className="font-semibold text-stone-900">
-              Purchase Records
-            </h3>
+            <h3 className="font-semibold text-stone-900">Purchase Records</h3>
             <p className="mt-1 text-xs text-stone-500">
               Supplier purchase history
             </p>
@@ -349,13 +367,12 @@ export default function AdminPurchasesPage() {
 
         {loading ? (
           <div className="flex flex-col items-center justify-center py-16">
-            <RefreshCw
-              size={28}
-              className="animate-spin text-orange-600"
-            />
-            <p className="mt-3 text-sm text-stone-500">
-              Loading purchases...
-            </p>
+            <RefreshCw size={28} className="animate-spin text-orange-600" />
+            <p className="mt-3 text-sm text-stone-500">Loading purchases...</p>
+          </div>
+        ) : error ? (
+          <div className="px-5 py-12 text-center text-sm text-stone-500">
+            Purchase records could not be displayed.
           </div>
         ) : purchases.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-4 py-16 text-center">
@@ -382,24 +399,12 @@ export default function AdminPurchasesPage() {
               <table className="w-full min-w-[850px] text-left">
                 <thead className="bg-stone-50 text-xs uppercase tracking-wider text-stone-500">
                   <tr>
-                    <th className="px-5 py-4 font-semibold">
-                      Purchase
-                    </th>
-                    <th className="px-5 py-4 font-semibold">
-                      Supplier
-                    </th>
-                    <th className="px-5 py-4 font-semibold">
-                      Items
-                    </th>
-                    <th className="px-5 py-4 font-semibold">
-                      Total Amount
-                    </th>
-                    <th className="px-5 py-4 font-semibold">
-                      Date
-                    </th>
-                    <th className="px-5 py-4 font-semibold">
-                      Status
-                    </th>
+                    <th className="px-5 py-4 font-semibold">Purchase</th>
+                    <th className="px-5 py-4 font-semibold">Supplier</th>
+                    <th className="px-5 py-4 font-semibold">Items</th>
+                    <th className="px-5 py-4 font-semibold">Total Amount</th>
+                    <th className="px-5 py-4 font-semibold">Date</th>
+                    <th className="px-5 py-4 font-semibold">Status</th>
                     <th className="px-5 py-4 text-right font-semibold">
                       Action
                     </th>
@@ -480,18 +485,16 @@ export default function AdminPurchasesPage() {
                 <span className="font-semibold text-stone-800">
                   {startRecord}-{endRecord}
                 </span>{" "}
-                of{" "}
-                <span className="font-semibold text-stone-800">
-                  {total}
-                </span>{" "}
+                of <span className="font-semibold text-stone-800">{total}</span>{" "}
                 purchases
               </p>
 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={page <= 1}
+                  disabled={page <= 1 || loading}
                   onClick={() => setPage((current) => current - 1)}
+                  aria-label="Previous page"
                   className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <ChevronLeft size={16} />
@@ -504,8 +507,9 @@ export default function AdminPurchasesPage() {
 
                 <button
                   type="button"
-                  disabled={page >= totalPages}
+                  disabled={page >= totalPages || loading}
                   onClick={() => setPage((current) => current + 1)}
+                  aria-label="Next page"
                   className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Next

@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -85,35 +93,57 @@ const MAX_ITEMS = 100;
 const MAX_QUANTITY = 999999999;
 const MAX_UNIT_PRICE = 9999999999.99;
 
-const EMPTY_ITEM = (): PurchaseItemForm => ({
-  localId: `${Date.now()}-${Math.random()}`,
-  productId: "",
-  quantity: "1",
-  unitPrice: "",
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
 });
 
-const formatCurrency = (value: number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(value);
+const formatCurrency = (value: number) => currencyFormatter.format(value);
 
 const formatUnit = (unit: string) => unit.replaceAll("_", " ");
 
 const roundMoney = (value: number) =>
   Math.round((value + Number.EPSILON) * 100) / 100;
 
+const getItemTotal = (item: PurchaseItemForm): number => {
+  const quantity = Number(item.quantity);
+  const unitPrice = Number(item.unitPrice);
+
+  if (
+    !Number.isFinite(quantity) ||
+    !Number.isFinite(unitPrice) ||
+    quantity <= 0 ||
+    unitPrice < 0
+  ) {
+    return 0;
+  }
+
+  return roundMoney(quantity * unitPrice);
+};
+
 export default function AdminNewPurchasePage() {
   const router = useRouter();
+  const itemIdPrefix = useId();
+
+  const nextItemIdRef = useRef(0);
+  const submittingRef = useRef(false);
 
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
 
   const [supplierId, setSupplierId] = useState("");
   const [notes, setNotes] = useState("");
-  const [items, setItems] = useState<PurchaseItemForm[]>([EMPTY_ITEM()]);
+
+  const [items, setItems] = useState<PurchaseItemForm[]>(() => [
+    {
+      localId: itemIdPrefix,
+      productId: "",
+      quantity: "1",
+      unitPrice: "",
+    },
+  ]);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -121,89 +151,83 @@ export default function AdminNewPurchasePage() {
   const [supplierError, setSupplierError] = useState("");
   const [productError, setProductError] = useState("");
 
-  useEffect(() => {
-    let active = true;
+  const productById = useMemo(
+    () => new Map(products.map((product) => [product.id, product])),
+    [products],
+  );
 
-    const loadData = async () => {
-      setLoading(true);
-      setError("");
-      setSupplierError("");
-      setProductError("");
-
-      const [supplierResult, productResult] = await Promise.allSettled([
-        apiRequest<SuppliersResponse>(
-          "/admin/suppliers?status=ACTIVE&page=1&limit=50&sort=NAME_ASC",
-        ),
-        apiRequest<ProductsResponse>(
-          "/admin/products?status=ACTIVE&page=1&limit=50",
-        ),
-      ]);
-
-      if (!active) return;
-
-      if (supplierResult.status === "fulfilled") {
-        const activeSuppliers = supplierResult.value.suppliers.filter(
-          (supplier) => supplier.isActive,
-        );
-
-        setSuppliers(activeSuppliers);
-      } else {
-        setSupplierError(
-          supplierResult.reason instanceof Error
-            ? supplierResult.reason.message
-            : "Unable to load suppliers.",
-        );
-      }
-
-      if (productResult.status === "fulfilled") {
-        const activeProducts = productResult.value.products.filter(
-          (product) => product.isActive,
-        );
-
-        setProducts(activeProducts);
-      } else {
-        setProductError(
-          productResult.reason instanceof Error
-            ? productResult.reason.message
-            : "Unable to load products.",
-        );
-      }
-
-      setLoading(false);
-    };
-
-    void loadData();
-
-    return () => {
-      active = false;
-    };
-  }, []);
+  const selectedSupplier = useMemo(
+    () => suppliers.find((supplier) => supplier.id === supplierId),
+    [suppliers, supplierId],
+  );
 
   const subtotal = useMemo(
     () =>
-      roundMoney(
-        items.reduce((total, item) => {
-          const quantity = Number(item.quantity);
-          const unitPrice = Number(item.unitPrice);
-
-          if (
-            !Number.isFinite(quantity) ||
-            !Number.isFinite(unitPrice) ||
-            quantity <= 0 ||
-            unitPrice < 0
-          ) {
-            return total;
-          }
-
-          return total + quantity * unitPrice;
-        }, 0),
-      ),
+      roundMoney(items.reduce((total, item) => total + getItemTotal(item), 0)),
     [items],
   );
 
-  const selectedSupplier = suppliers.find(
-    (supplier) => supplier.id === supplierId,
-  );
+  const loadData = useCallback(async (signal: AbortSignal) => {
+    setLoading(true);
+    setError("");
+    setSupplierError("");
+    setProductError("");
+
+    const [supplierResult, productResult] = await Promise.allSettled([
+      apiRequest<SuppliersResponse>(
+        "/admin/suppliers?status=ACTIVE&page=1&limit=50&sort=NAME_ASC",
+        { signal },
+      ),
+      apiRequest<ProductsResponse>(
+        "/admin/products?status=ACTIVE&page=1&limit=50",
+        { signal },
+      ),
+    ]);
+
+    if (signal.aborted) return;
+
+    if (supplierResult.status === "fulfilled") {
+      const activeSuppliers = supplierResult.value.suppliers.filter(
+        (supplier) => supplier.isActive,
+      );
+
+      setSuppliers(activeSuppliers);
+    } else {
+      setSupplierError(
+        supplierResult.reason instanceof Error
+          ? supplierResult.reason.message
+          : "Unable to load suppliers.",
+      );
+    }
+
+    if (productResult.status === "fulfilled") {
+      const activeProducts = productResult.value.products.filter(
+        (product) => product.isActive,
+      );
+
+      setProducts(activeProducts);
+    } else {
+      setProductError(
+        productResult.reason instanceof Error
+          ? productResult.reason.message
+          : "Unable to load products.",
+      );
+    }
+
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadData(controller.signal);
+      }
+    });
+
+    return () => controller.abort();
+  }, [loadData]);
 
   const updateItem = (
     localId: string,
@@ -218,17 +242,25 @@ export default function AdminNewPurchasePage() {
   };
 
   const handleProductChange = (localId: string, productId: string) => {
-    setItems((current) =>
-      current.map((item) =>
-        item.localId === localId ? { ...item, productId } : item,
-      ),
-    );
+    updateItem(localId, "productId", productId);
   };
 
   const addItem = () => {
-    if (items.length >= MAX_ITEMS) return;
+    setItems((current) => {
+      if (current.length >= MAX_ITEMS) return current;
 
-    setItems((current) => [...current, EMPTY_ITEM()]);
+      nextItemIdRef.current += 1;
+
+      return [
+        ...current,
+        {
+          localId: `${itemIdPrefix}-${nextItemIdRef.current}`,
+          productId: "",
+          quantity: "1",
+          unitPrice: "",
+        },
+      ];
+    });
   };
 
   const removeItem = (localId: string) => {
@@ -237,22 +269,6 @@ export default function AdminNewPurchasePage() {
 
       return current.filter((item) => item.localId !== localId);
     });
-  };
-
-  const getItemTotal = (item: PurchaseItemForm) => {
-    const quantity = Number(item.quantity);
-    const unitPrice = Number(item.unitPrice);
-
-    if (
-      !Number.isFinite(quantity) ||
-      !Number.isFinite(unitPrice) ||
-      quantity <= 0 ||
-      unitPrice < 0
-    ) {
-      return 0;
-    }
-
-    return roundMoney(quantity * unitPrice);
   };
 
   const validateForm = (): boolean => {
@@ -301,7 +317,7 @@ export default function AdminNewPurchasePage() {
 
       seenProducts.add(item.productId);
 
-      const product = products.find((entry) => entry.id === item.productId);
+      const product = productById.get(item.productId);
 
       if (!product || !product.isActive) {
         setError(`Item ${itemNumber} contains an unavailable product.`);
@@ -377,7 +393,7 @@ export default function AdminNewPurchasePage() {
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if (saving || loading) return;
+    if (submittingRef.current || loading) return;
     if (!validateForm()) return;
 
     const payload = {
@@ -390,10 +406,11 @@ export default function AdminNewPurchasePage() {
       })),
     };
 
-    try {
-      setSaving(true);
-      setError("");
+    submittingRef.current = true;
+    setSaving(true);
+    setError("");
 
+    try {
       const response = await apiRequest<PurchaseCreateResponse>(
         "/admin/purchases",
         {
@@ -416,6 +433,7 @@ export default function AdminNewPurchasePage() {
         err instanceof Error ? err.message : "Unable to create purchase.",
       );
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
@@ -446,7 +464,10 @@ export default function AdminNewPurchasePage() {
       </div>
 
       {error && (
-        <div className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+        >
           <AlertCircle size={19} className="mt-0.5 shrink-0" />
           <p>{error}</p>
         </div>
@@ -495,7 +516,7 @@ export default function AdminNewPurchasePage() {
       )}
 
       {!loading && !supplierError && !productError && (
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-6" aria-busy={saving}>
           <section className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6">
             <div className="mb-5 flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-50 text-orange-600">
@@ -584,11 +605,18 @@ export default function AdminNewPurchasePage() {
 
             <div className="space-y-5 p-5 sm:p-6">
               {items.map((item, index) => {
-                const selectedProduct = products.find(
-                  (product) => product.id === item.productId,
-                );
-
+                const selectedProduct = productById.get(item.productId);
                 const lineTotal = getItemTotal(item);
+
+                const usedProductIds = new Set(
+                  items
+                    .filter(
+                      (otherItem) =>
+                        otherItem.localId !== item.localId &&
+                        otherItem.productId !== "",
+                    )
+                    .map((otherItem) => otherItem.productId),
+                );
 
                 return (
                   <div
@@ -640,24 +668,16 @@ export default function AdminNewPurchasePage() {
                           className="w-full rounded-xl border border-stone-300 bg-white px-3 py-3 text-sm text-stone-800 outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
                         >
                           <option value="">Select a product</option>
-                          {products.map((product) => {
-                            const usedByAnotherItem = items.some(
-                              (otherItem) =>
-                                otherItem.localId !== item.localId &&
-                                otherItem.productId === product.id,
-                            );
-
-                            return (
-                              <option
-                                key={product.id}
-                                value={product.id}
-                                disabled={usedByAnotherItem}
-                              >
-                                {product.name} — {product.sku}
-                                {product.brand ? ` (${product.brand})` : ""}
-                              </option>
-                            );
-                          })}
+                          {products.map((product) => (
+                            <option
+                              key={product.id}
+                              value={product.id}
+                              disabled={usedProductIds.has(product.id)}
+                            >
+                              {product.name} — {product.sku}
+                              {product.brand ? ` (${product.brand})` : ""}
+                            </option>
+                          ))}
                         </select>
 
                         {selectedProduct && (
@@ -699,6 +719,7 @@ export default function AdminNewPurchasePage() {
                           placeholder="Enter quantity"
                           className="w-full rounded-xl border border-stone-300 px-3 py-3 text-sm text-stone-800 outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
                         />
+
                         {selectedProduct && (
                           <p className="mt-1 text-xs text-stone-400">
                             Unit: {formatUnit(selectedProduct.unit)}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Plus,
   Search,
@@ -100,15 +100,18 @@ export default function AdminSuppliersPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
+  const savingRef = useRef(false);
+  const statusUpdatingRef = useRef(false);
+
+  // Load suppliers and cancel outdated requests when filters change.
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
 
     const loadSuppliers = async () => {
       setLoading(true);
+      setError("");
 
       try {
-        setError("");
-
         const params = new URLSearchParams({
           page: String(currentPage),
           limit: String(ITEMS_PER_PAGE),
@@ -116,35 +119,45 @@ export default function AdminSuppliersPage() {
           sort,
         });
 
-        if (search.trim()) {
-          params.set("search", search.trim());
+        const trimmedSearch = search.trim();
+
+        if (trimmedSearch) {
+          params.set("search", trimmedSearch);
         }
 
         const response = await apiRequest<SuppliersResponse>(
           `/admin/suppliers?${params.toString()}`,
+          {
+            signal: controller.signal,
+          },
         );
 
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         setSuppliers(response.suppliers);
         setPagination(response.pagination);
       } catch (err) {
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         setError(
           err instanceof Error ? err.message : "Unable to load suppliers.",
         );
       } finally {
-        if (active) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
     };
 
-    void loadSuppliers();
+    // Defer state updates so the effect does not synchronously update state.
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadSuppliers();
+      }
+    });
 
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [search, status, sort, currentPage, refreshKey]);
 
@@ -172,6 +185,8 @@ export default function AdminSuppliersPage() {
   };
 
   const openCreateModal = () => {
+    if (savingRef.current) return;
+
     setEditingSupplier(null);
     setForm(EMPTY_FORM);
     setFormError("");
@@ -181,6 +196,8 @@ export default function AdminSuppliersPage() {
   };
 
   const openEditModal = (supplier: Supplier) => {
+    if (savingRef.current) return;
+
     setEditingSupplier(supplier);
 
     setForm({
@@ -198,7 +215,7 @@ export default function AdminSuppliersPage() {
   };
 
   const closeModal = () => {
-    if (saving) return;
+    if (savingRef.current) return;
 
     setModalOpen(false);
     setEditingSupplier(null);
@@ -272,6 +289,8 @@ export default function AdminSuppliersPage() {
   const handleSaveSupplier = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
+    if (savingRef.current) return;
+
     setFormError("");
     setActionError("");
     setSuccessMessage("");
@@ -287,9 +306,10 @@ export default function AdminSuppliersPage() {
         form.gstNumber.trim().toUpperCase().replace(/\s+/g, "") || null,
     };
 
-    try {
-      setSaving(true);
+    savingRef.current = true;
+    setSaving(true);
 
+    try {
       if (editingSupplier) {
         const response = await apiRequest<SupplierMutationResponse>(
           `/admin/suppliers/${editingSupplier.id}`,
@@ -322,11 +342,14 @@ export default function AdminSuppliersPage() {
         err instanceof Error ? err.message : "Unable to save supplier.",
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   const handleToggleStatus = async (supplier: Supplier) => {
+    if (statusUpdatingRef.current) return;
+
     const action = supplier.isActive ? "deactivate" : "activate";
 
     const confirmed = window.confirm(
@@ -337,10 +360,12 @@ export default function AdminSuppliersPage() {
 
     if (!confirmed) return;
 
+    statusUpdatingRef.current = true;
+    setStatusUpdatingId(supplier.id);
+
     try {
       setActionError("");
       setSuccessMessage("");
-      setStatusUpdatingId(supplier.id);
 
       const response = await apiRequest<SupplierMutationResponse>(
         `/admin/suppliers/${supplier.id}/status`,
@@ -373,6 +398,7 @@ export default function AdminSuppliersPage() {
         err instanceof Error ? err.message : `Unable to ${action} supplier.`,
       );
     } finally {
+      statusUpdatingRef.current = false;
       setStatusUpdatingId(null);
     }
   };
@@ -394,7 +420,9 @@ export default function AdminSuppliersPage() {
   ).length;
 
   const totalPurchases = suppliers.reduce(
-    (total, supplier) => total + supplier.totalPurchases,
+    (total, supplier) =>
+      total +
+      Number(supplier.totalPurchases ?? supplier._count?.purchases ?? 0),
     0,
   );
 
@@ -423,7 +451,8 @@ export default function AdminSuppliersPage() {
           <button
             type="button"
             onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700"
+            disabled={saving}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:opacity-50"
           >
             <Plus size={18} />
             Add Supplier
@@ -504,6 +533,7 @@ export default function AdminSuppliersPage() {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search name, email, phone or GST..."
+              aria-label="Search suppliers"
               className="w-full rounded-xl border border-stone-300 py-2.5 pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -511,6 +541,7 @@ export default function AdminSuppliersPage() {
           <select
             value={status}
             onChange={(event) => handleStatusChange(event.target.value)}
+            aria-label="Filter suppliers by status"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="ALL">All Suppliers</option>
@@ -521,6 +552,7 @@ export default function AdminSuppliersPage() {
           <select
             value={sort}
             onChange={(event) => handleSortChange(event.target.value)}
+            aria-label="Sort suppliers"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="NEWEST">Newest First</option>
@@ -592,7 +624,7 @@ export default function AdminSuppliersPage() {
         )}
 
         {!error && loading && (
-          <div className="space-y-4 p-6">
+          <div className="space-y-4 p-6" aria-label="Loading suppliers">
             {[1, 2, 3, 4].map((item) => (
               <div
                 key={item}
@@ -739,7 +771,8 @@ export default function AdminSuppliersPage() {
                             onClick={() => openEditModal(supplier)}
                             title="Edit supplier"
                             aria-label={`Edit ${supplier.name}`}
-                            className="rounded-lg border border-stone-200 p-2 text-stone-600 transition hover:border-orange-200 hover:bg-orange-50 hover:text-orange-600"
+                            disabled={saving}
+                            className="rounded-lg border border-stone-200 p-2 text-stone-600 transition hover:border-orange-200 hover:bg-orange-50 hover:text-orange-600 disabled:opacity-50"
                           >
                             <Pencil size={16} />
                           </button>
@@ -747,7 +780,7 @@ export default function AdminSuppliersPage() {
                           <button
                             type="button"
                             onClick={() => void handleToggleStatus(supplier)}
-                            disabled={statusUpdatingId === supplier.id}
+                            disabled={statusUpdatingId !== null || saving}
                             title={
                               supplier.isActive
                                 ? "Deactivate supplier"
@@ -826,10 +859,18 @@ export default function AdminSuppliersPage() {
             }
           }}
         >
-          <div className="my-auto w-full max-w-xl rounded-2xl bg-white shadow-2xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="supplier-modal-title"
+            className="my-auto w-full max-w-xl rounded-2xl bg-white shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-stone-200 px-6 py-5">
               <div>
-                <h3 className="text-lg font-bold text-stone-900">
+                <h3
+                  id="supplier-modal-title"
+                  className="text-lg font-bold text-stone-900"
+                >
                   {editingSupplier ? "Edit Supplier" : "Create Supplier"}
                 </h3>
 
@@ -852,154 +893,157 @@ export default function AdminSuppliersPage() {
             </div>
 
             <form onSubmit={handleSaveSupplier}>
-              <div className="max-h-[65vh] space-y-4 overflow-y-auto px-6 py-5">
-                <div>
-                  <label
-                    htmlFor="supplier-name"
-                    className="mb-1.5 block text-sm font-semibold text-stone-700"
-                  >
-                    Supplier Name *
-                  </label>
-
-                  <input
-                    id="supplier-name"
-                    type="text"
-                    required
-                    maxLength={150}
-                    value={form.name}
-                    onChange={(event) =>
-                      handleFormChange("name", event.target.value)
-                    }
-                    placeholder="e.g. ABC Hardware Suppliers"
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <fieldset disabled={saving} className="min-w-0">
+                <div className="max-h-[65vh] space-y-4 overflow-y-auto px-6 py-5">
                   <div>
                     <label
-                      htmlFor="supplier-phone"
+                      htmlFor="supplier-name"
                       className="mb-1.5 block text-sm font-semibold text-stone-700"
                     >
-                      Phone Number *
+                      Supplier Name *
                     </label>
 
                     <input
-                      id="supplier-phone"
-                      type="tel"
+                      id="supplier-name"
+                      type="text"
                       required
-                      maxLength={20}
-                      value={form.phone}
+                      maxLength={150}
+                      value={form.name}
                       onChange={(event) =>
-                        handleFormChange("phone", event.target.value)
+                        handleFormChange("name", event.target.value)
                       }
-                      placeholder="9876543210"
+                      placeholder="e.g. ABC Hardware Suppliers"
                       className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
                     />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="supplier-phone"
+                        className="mb-1.5 block text-sm font-semibold text-stone-700"
+                      >
+                        Phone Number *
+                      </label>
+
+                      <input
+                        id="supplier-phone"
+                        type="tel"
+                        required
+                        maxLength={20}
+                        value={form.phone}
+                        onChange={(event) =>
+                          handleFormChange("phone", event.target.value)
+                        }
+                        placeholder="9876543210"
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="supplier-email"
+                        className="mb-1.5 block text-sm font-semibold text-stone-700"
+                      >
+                        Email Address
+                      </label>
+
+                      <input
+                        id="supplier-email"
+                        type="email"
+                        maxLength={254}
+                        value={form.email}
+                        onChange={(event) =>
+                          handleFormChange("email", event.target.value)
+                        }
+                        placeholder="supplier@example.com"
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                      />
+                    </div>
                   </div>
 
                   <div>
                     <label
-                      htmlFor="supplier-email"
+                      htmlFor="supplier-gst"
                       className="mb-1.5 block text-sm font-semibold text-stone-700"
                     >
-                      Email Address
+                      GST Number
                     </label>
 
                     <input
-                      id="supplier-email"
-                      type="email"
-                      maxLength={254}
-                      value={form.email}
+                      id="supplier-gst"
+                      type="text"
+                      maxLength={15}
+                      value={form.gstNumber}
                       onChange={(event) =>
-                        handleFormChange("email", event.target.value)
+                        handleFormChange(
+                          "gstNumber",
+                          event.target.value.toUpperCase(),
+                        )
                       }
-                      placeholder="supplier@example.com"
-                      className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                      placeholder="29ABCDE1234F1Z5"
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm uppercase text-stone-800 outline-none transition placeholder:normal-case placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                    />
+
+                    <p className="mt-1 text-xs text-stone-400">
+                      Enter the 15-character GST identification number.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="supplier-address"
+                      className="mb-1.5 block text-sm font-semibold text-stone-700"
+                    >
+                      Business Address
+                    </label>
+
+                    <textarea
+                      id="supplier-address"
+                      rows={3}
+                      maxLength={1000}
+                      value={form.address}
+                      onChange={(event) =>
+                        handleFormChange("address", event.target.value)
+                      }
+                      placeholder="Enter supplier business address..."
+                      className="w-full resize-y rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
                     />
                   </div>
+
+                  {formError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+                    >
+                      {formError}
+                    </div>
+                  )}
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="supplier-gst"
-                    className="mb-1.5 block text-sm font-semibold text-stone-700"
+                <div className="flex flex-col-reverse gap-2 border-t border-stone-200 px-6 py-4 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={closeModal}
+                    className="rounded-xl border border-stone-300 px-5 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50"
                   >
-                    GST Number
-                  </label>
+                    Cancel
+                  </button>
 
-                  <input
-                    id="supplier-gst"
-                    type="text"
-                    maxLength={15}
-                    value={form.gstNumber}
-                    onChange={(event) =>
-                      handleFormChange(
-                        "gstNumber",
-                        event.target.value.toUpperCase(),
-                      )
-                    }
-                    placeholder="29ABCDE1234F1Z5"
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm uppercase text-stone-800 outline-none transition placeholder:normal-case placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                  />
-
-                  <p className="mt-1 text-xs text-stone-400">
-                    Enter the 15-character GST identification number.
-                  </p>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="supplier-address"
-                    className="mb-1.5 block text-sm font-semibold text-stone-700"
+                  <button
+                    type="submit"
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    Business Address
-                  </label>
+                    {saving && <RefreshCw size={16} className="animate-spin" />}
 
-                  <textarea
-                    id="supplier-address"
-                    rows={3}
-                    maxLength={1000}
-                    value={form.address}
-                    onChange={(event) =>
-                      handleFormChange("address", event.target.value)
-                    }
-                    placeholder="Enter supplier business address..."
-                    className="w-full resize-y rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                  />
+                    {saving
+                      ? "Saving..."
+                      : editingSupplier
+                        ? "Save Changes"
+                        : "Create Supplier"}
+                  </button>
                 </div>
-
-                {formError && (
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-                    {formError}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-col-reverse gap-2 border-t border-stone-200 px-6 py-4 sm:flex-row sm:justify-end">
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  disabled={saving}
-                  className="rounded-xl border border-stone-300 px-5 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {saving && <RefreshCw size={16} className="animate-spin" />}
-
-                  {saving
-                    ? "Saving..."
-                    : editingSupplier
-                      ? "Save Changes"
-                      : "Create Supplier"}
-                </button>
-              </div>
+              </fieldset>
             </form>
           </div>
         </div>

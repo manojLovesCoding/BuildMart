@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Search,
   RefreshCw,
@@ -101,6 +101,7 @@ type ActionResponse = {
 type ModalMode = "history" | "adjust" | "minimum" | null;
 
 const ITEMS_PER_PAGE = 10;
+const MOVEMENTS_PER_PAGE = 10;
 
 const STOCK_STATUSES = [
   { value: "ALL", label: "All Stock" },
@@ -116,16 +117,36 @@ const SORT_OPTIONS = [
   { value: "QUANTITY_DESC", label: "Quantity: High to Low" },
 ];
 
+const quantityFormatter = new Intl.NumberFormat("en-IN", {
+  maximumFractionDigits: 3,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+const INITIAL_PAGINATION: Pagination = {
+  page: 1,
+  limit: ITEMS_PER_PAGE,
+  total: 0,
+  totalPages: 1,
+};
+
+const INITIAL_MOVEMENT_PAGINATION: Pagination = {
+  page: 1,
+  limit: MOVEMENTS_PER_PAGE,
+  total: 0,
+  totalPages: 1,
+};
+
 const formatQuantity = (value: NumericValue) => {
   const amount = Number(value);
 
-  if (!Number.isFinite(amount)) {
-    return "—";
-  }
-
-  return new Intl.NumberFormat("en-IN", {
-    maximumFractionDigits: 3,
-  }).format(amount);
+  return Number.isFinite(amount) ? quantityFormatter.format(amount) : "—";
 };
 
 const formatUnit = (unit: string) => unit.replaceAll("_", " ");
@@ -133,17 +154,7 @@ const formatUnit = (unit: string) => unit.replaceAll("_", " ");
 const formatDate = (value: string) => {
   const date = new Date(value);
 
-  if (Number.isNaN(date.getTime())) {
-    return "—";
-  }
-
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+  return Number.isNaN(date.getTime()) ? "—" : dateFormatter.format(date);
 };
 
 const getStockStatus = (item: InventoryItem) => {
@@ -190,12 +201,7 @@ export default function AdminInventoryPage() {
   const [stockStatus, setStockStatus] = useState("ALL");
   const [sort, setSort] = useState("NAME_ASC");
 
-  const [pagination, setPagination] = useState<Pagination>({
-    page: 1,
-    limit: ITEMS_PER_PAGE,
-    total: 0,
-    totalPages: 1,
-  });
+  const [pagination, setPagination] = useState<Pagination>(INITIAL_PAGINATION);
 
   const [loading, setLoading] = useState(true);
   const [summaryLoading, setSummaryLoading] = useState(true);
@@ -212,12 +218,9 @@ export default function AdminInventoryPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [movementsLoading, setMovementsLoading] = useState(false);
   const [movements, setMovements] = useState<StockMovement[]>([]);
-  const [movementPagination, setMovementPagination] = useState<Pagination>({
-    page: 1,
-    limit: 10,
-    total: 0,
-    totalPages: 1,
-  });
+  const [movementPagination, setMovementPagination] = useState<Pagination>(
+    INITIAL_MOVEMENT_PAGINATION,
+  );
 
   const [adjustmentType, setAdjustmentType] = useState<
     "ADJUSTMENT_IN" | "ADJUSTMENT_OUT"
@@ -228,11 +231,12 @@ export default function AdminInventoryPage() {
 
   const [actionLoading, setActionLoading] = useState(false);
 
-  // Load inventory list.
-  useEffect(() => {
-    let active = true;
+  const historyControllerRef = useRef<AbortController | null>(null);
+  const movementControllerRef = useRef<AbortController | null>(null);
+  const actionInProgressRef = useRef(false);
 
-    const loadInventory = async () => {
+  const fetchInventory = useCallback(
+    async (signal?: AbortSignal) => {
       setLoading(true);
       setError("");
 
@@ -250,69 +254,89 @@ export default function AdminInventoryPage() {
 
         const response = await apiRequest<InventoryListResponse>(
           `/admin/inventory?${params.toString()}`,
+          { signal },
         );
 
-        if (!active) return;
+        if (signal?.aborted) return;
 
         setInventory(response.inventory);
         setPagination(response.pagination);
       } catch (err) {
-        if (!active) return;
+        if (signal?.aborted) return;
 
         setError(
           err instanceof Error ? err.message : "Unable to load inventory.",
         );
       } finally {
-        if (active) {
+        if (!signal?.aborted) {
           setLoading(false);
         }
       }
-    };
+    },
+    [pagination.page, search, sort, stockStatus],
+  );
 
-    void loadInventory();
+  const fetchSummary = useCallback(async (signal?: AbortSignal) => {
+    setSummaryLoading(true);
+    setSummaryError("");
 
-    return () => {
-      active = false;
-    };
-  }, [search, stockStatus, sort, pagination.page, refreshKey]);
+    try {
+      const response = await apiRequest<SummaryResponse>(
+        "/admin/inventory/summary",
+        { signal },
+      );
 
-  // Load inventory summary.
-  useEffect(() => {
-    let active = true;
+      if (signal?.aborted) return;
 
-    const loadSummary = async () => {
-      setSummaryLoading(true);
-      setSummaryError("");
+      setSummary(response.summary);
+    } catch (err) {
+      if (signal?.aborted) return;
 
-      try {
-        const response = await apiRequest<SummaryResponse>(
-          "/admin/inventory/summary",
-        );
-
-        if (active) {
-          setSummary(response.summary);
-        }
-      } catch (err) {
-        if (active) {
-          setSummaryError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load inventory summary.",
-          );
-        }
-      } finally {
-        if (active) {
-          setSummaryLoading(false);
-        }
+      setSummaryError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load inventory summary.",
+      );
+    } finally {
+      if (!signal?.aborted) {
+        setSummaryLoading(false);
       }
-    };
+    }
+  }, []);
 
-    void loadSummary();
+  // Load inventory whenever the filters, page, or refresh key changes.
+  useEffect(() => {
+    const controller = new AbortController();
 
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchInventory(controller.signal);
+      }
+    });
+
+    return () => controller.abort();
+  }, [fetchInventory, refreshKey]);
+
+  // Load summary independently from the inventory list.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchSummary(controller.signal);
+      }
+    });
+
+    return () => controller.abort();
+  }, [fetchSummary, refreshKey]);
+
+  // Cancel modal-related requests when the page unmounts.
+  useEffect(() => {
     return () => {
-      active = false;
+      historyControllerRef.current?.abort();
+      movementControllerRef.current?.abort();
     };
-  }, [refreshKey]);
+  }, []);
 
   const handleRefresh = () => {
     setRefreshKey((current) => current + 1);
@@ -344,15 +368,16 @@ export default function AdminInventoryPage() {
     search.trim() !== "" || stockStatus !== "ALL" || sort !== "NAME_ASC";
 
   const handleOpenHistory = async (item: InventoryItem) => {
+    historyControllerRef.current?.abort();
+    movementControllerRef.current?.abort();
+
+    const controller = new AbortController();
+    historyControllerRef.current = controller;
+
     setSelectedItem(item);
     setModalMode("history");
     setMovements([]);
-    setMovementPagination({
-      page: 1,
-      limit: 10,
-      total: 0,
-      totalPages: 1,
-    });
+    setMovementPagination(INITIAL_MOVEMENT_PAGINATION);
     setDetailLoading(true);
     setMovementsLoading(true);
     setActionError("");
@@ -361,50 +386,73 @@ export default function AdminInventoryPage() {
       const [detailResponse, movementsResponse] = await Promise.all([
         apiRequest<InventoryDetailResponse>(
           `/admin/inventory/${item.productId}`,
+          { signal: controller.signal },
         ),
         apiRequest<MovementsResponse>(
-          `/admin/inventory/${item.productId}/movements?page=1&limit=10`,
+          `/admin/inventory/${item.productId}/movements?page=1&limit=${MOVEMENTS_PER_PAGE}`,
+          { signal: controller.signal },
         ),
       ]);
+
+      if (controller.signal.aborted) return;
 
       setSelectedItem(detailResponse.inventory);
       setMovements(movementsResponse.movements);
       setMovementPagination(movementsResponse.pagination);
     } catch (err) {
+      if (controller.signal.aborted) return;
+
       setActionError(
         err instanceof Error
           ? err.message
           : "Unable to load inventory history.",
       );
     } finally {
-      setDetailLoading(false);
-      setMovementsLoading(false);
+      if (!controller.signal.aborted) {
+        setDetailLoading(false);
+        setMovementsLoading(false);
+      }
     }
   };
 
   const handleMovementPageChange = async (page: number) => {
-    if (!selectedItem) return;
+    if (!selectedItem || movementsLoading) return;
+
+    movementControllerRef.current?.abort();
+
+    const controller = new AbortController();
+    movementControllerRef.current = controller;
 
     setMovementsLoading(true);
     setActionError("");
 
     try {
       const response = await apiRequest<MovementsResponse>(
-        `/admin/inventory/${selectedItem.productId}/movements?page=${page}&limit=10`,
+        `/admin/inventory/${selectedItem.productId}/movements?page=${page}&limit=${MOVEMENTS_PER_PAGE}`,
+        { signal: controller.signal },
       );
+
+      if (controller.signal.aborted) return;
 
       setMovements(response.movements);
       setMovementPagination(response.pagination);
     } catch (err) {
+      if (controller.signal.aborted) return;
+
       setActionError(
         err instanceof Error ? err.message : "Unable to load stock movements.",
       );
     } finally {
-      setMovementsLoading(false);
+      if (!controller.signal.aborted) {
+        setMovementsLoading(false);
+      }
     }
   };
 
   const handleOpenAdjustment = (item: InventoryItem) => {
+    historyControllerRef.current?.abort();
+    movementControllerRef.current?.abort();
+
     setSelectedItem(item);
     setAdjustmentType("ADJUSTMENT_IN");
     setAdjustmentQuantity("");
@@ -415,6 +463,9 @@ export default function AdminInventoryPage() {
   };
 
   const handleOpenMinimumStock = (item: InventoryItem) => {
+    historyControllerRef.current?.abort();
+    movementControllerRef.current?.abort();
+
     setSelectedItem(item);
     setMinimumStock(String(item.minStock));
     setActionError("");
@@ -425,7 +476,7 @@ export default function AdminInventoryPage() {
   const handleAdjustStock = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if (!selectedItem) return;
+    if (!selectedItem || actionInProgressRef.current) return;
 
     const quantity = Number(adjustmentQuantity);
 
@@ -439,11 +490,12 @@ export default function AdminInventoryPage() {
       return;
     }
 
-    try {
-      setActionLoading(true);
-      setActionError("");
-      setActionSuccess("");
+    actionInProgressRef.current = true;
+    setActionLoading(true);
+    setActionError("");
+    setActionSuccess("");
 
+    try {
       const response = await apiRequest<ActionResponse>(
         `/admin/inventory/${selectedItem.productId}/adjust`,
         {
@@ -465,6 +517,7 @@ export default function AdminInventoryPage() {
         err instanceof Error ? err.message : "Unable to adjust stock.",
       );
     } finally {
+      actionInProgressRef.current = false;
       setActionLoading(false);
     }
   };
@@ -474,7 +527,7 @@ export default function AdminInventoryPage() {
   ) => {
     event.preventDefault();
 
-    if (!selectedItem) return;
+    if (!selectedItem || actionInProgressRef.current) return;
 
     const value = Number(minimumStock);
 
@@ -483,11 +536,12 @@ export default function AdminInventoryPage() {
       return;
     }
 
-    try {
-      setActionLoading(true);
-      setActionError("");
-      setActionSuccess("");
+    actionInProgressRef.current = true;
+    setActionLoading(true);
+    setActionError("");
+    setActionSuccess("");
 
+    try {
       const response = await apiRequest<ActionResponse>(
         `/admin/inventory/${selectedItem.productId}/min-stock`,
         {
@@ -507,20 +561,28 @@ export default function AdminInventoryPage() {
         err instanceof Error ? err.message : "Unable to update minimum stock.",
       );
     } finally {
+      actionInProgressRef.current = false;
       setActionLoading(false);
     }
   };
 
   const closeModal = () => {
-    if (actionLoading) return;
+    if (actionInProgressRef.current) return;
+
+    historyControllerRef.current?.abort();
+    movementControllerRef.current?.abort();
 
     setModalMode(null);
     setSelectedItem(null);
+    setDetailLoading(false);
+    setMovementsLoading(false);
     setActionError("");
     setActionSuccess("");
   };
 
   const handlePageChange = (page: number) => {
+    if (page < 1 || page > pagination.totalPages || loading) return;
+
     setPagination((current) => ({
       ...current,
       page,
@@ -913,7 +975,7 @@ export default function AdminInventoryPage() {
                           <div className="flex items-center justify-end gap-2">
                             <button
                               type="button"
-                              onClick={() => handleOpenHistory(item)}
+                              onClick={() => void handleOpenHistory(item)}
                               title="View stock history"
                               aria-label={`View stock history for ${item.product.name}`}
                               className="rounded-lg border border-stone-200 p-2 text-stone-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-600"
@@ -997,10 +1059,18 @@ export default function AdminInventoryPage() {
             }
           }}
         >
-          <div className="my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="inventory-modal-title"
+            className="my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
+          >
             <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-stone-200 bg-white px-5 py-4 sm:px-6">
               <div>
-                <h3 className="text-lg font-bold text-stone-900">
+                <h3
+                  id="inventory-modal-title"
+                  className="text-lg font-bold text-stone-900"
+                >
                   {modalMode === "history"
                     ? "Stock Movement History"
                     : modalMode === "adjust"
@@ -1048,7 +1118,10 @@ export default function AdminInventoryPage() {
               </div>
 
               {actionError && (
-                <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+                >
                   {actionError}
                 </div>
               )}
@@ -1056,86 +1129,90 @@ export default function AdminInventoryPage() {
               {/* Stock adjustment form */}
               {modalMode === "adjust" && (
                 <form onSubmit={handleAdjustStock} className="space-y-4">
-                  <div>
-                    <label className="mb-2 block text-sm font-semibold text-stone-700">
-                      Adjustment Type
-                    </label>
+                  <fieldset disabled={actionLoading} className="space-y-4">
+                    <div>
+                      <label className="mb-2 block text-sm font-semibold text-stone-700">
+                        Adjustment Type
+                      </label>
 
-                    <div className="grid grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setAdjustmentType("ADJUSTMENT_IN")}
-                        className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold transition ${
-                          adjustmentType === "ADJUSTMENT_IN"
-                            ? "border-green-300 bg-green-50 text-green-700 ring-2 ring-green-100"
-                            : "border-stone-200 text-stone-600 hover:bg-stone-50"
-                        }`}
-                      >
-                        <ArrowUpCircle size={18} />
-                        Increase Stock
-                      </button>
+                      <div className="grid grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setAdjustmentType("ADJUSTMENT_IN")}
+                          aria-pressed={adjustmentType === "ADJUSTMENT_IN"}
+                          className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold transition ${
+                            adjustmentType === "ADJUSTMENT_IN"
+                              ? "border-green-300 bg-green-50 text-green-700 ring-2 ring-green-100"
+                              : "border-stone-200 text-stone-600 hover:bg-stone-50"
+                          }`}
+                        >
+                          <ArrowUpCircle size={18} />
+                          Increase Stock
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setAdjustmentType("ADJUSTMENT_OUT")}
-                        className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold transition ${
-                          adjustmentType === "ADJUSTMENT_OUT"
-                            ? "border-red-300 bg-red-50 text-red-700 ring-2 ring-red-100"
-                            : "border-stone-200 text-stone-600 hover:bg-stone-50"
-                        }`}
-                      >
-                        <ArrowDownCircle size={18} />
-                        Decrease Stock
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setAdjustmentType("ADJUSTMENT_OUT")}
+                          aria-pressed={adjustmentType === "ADJUSTMENT_OUT"}
+                          className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold transition ${
+                            adjustmentType === "ADJUSTMENT_OUT"
+                              ? "border-red-300 bg-red-50 text-red-700 ring-2 ring-red-100"
+                              : "border-stone-200 text-stone-600 hover:bg-stone-50"
+                          }`}
+                        >
+                          <ArrowDownCircle size={18} />
+                          Decrease Stock
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  <div>
-                    <label
-                      htmlFor="adjustmentQuantity"
-                      className="mb-2 block text-sm font-semibold text-stone-700"
-                    >
-                      Quantity ({formatUnit(selectedItem.product.unit)})
-                    </label>
-                    <input
-                      id="adjustmentQuantity"
-                      type="number"
-                      min="0.001"
-                      step="0.001"
-                      required
-                      value={adjustmentQuantity}
-                      onChange={(event) =>
-                        setAdjustmentQuantity(event.target.value)
-                      }
-                      placeholder="Enter quantity"
-                      className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                    />
-                  </div>
+                    <div>
+                      <label
+                        htmlFor="adjustmentQuantity"
+                        className="mb-2 block text-sm font-semibold text-stone-700"
+                      >
+                        Quantity ({formatUnit(selectedItem.product.unit)})
+                      </label>
+                      <input
+                        id="adjustmentQuantity"
+                        type="number"
+                        min="0.001"
+                        step="0.001"
+                        required
+                        value={adjustmentQuantity}
+                        onChange={(event) =>
+                          setAdjustmentQuantity(event.target.value)
+                        }
+                        placeholder="Enter quantity"
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                      />
+                    </div>
 
-                  <div>
-                    <label
-                      htmlFor="adjustmentNotes"
-                      className="mb-2 block text-sm font-semibold text-stone-700"
-                    >
-                      Reason / Notes
-                    </label>
-                    <textarea
-                      id="adjustmentNotes"
-                      required
-                      minLength={5}
-                      maxLength={500}
-                      rows={3}
-                      value={adjustmentNotes}
-                      onChange={(event) =>
-                        setAdjustmentNotes(event.target.value)
-                      }
-                      placeholder="Explain why this stock adjustment is required..."
-                      className="w-full resize-y rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                    />
-                    <p className="mt-1 text-xs text-stone-400">
-                      Minimum 5 characters. Maximum 500 characters.
-                    </p>
-                  </div>
+                    <div>
+                      <label
+                        htmlFor="adjustmentNotes"
+                        className="mb-2 block text-sm font-semibold text-stone-700"
+                      >
+                        Reason / Notes
+                      </label>
+                      <textarea
+                        id="adjustmentNotes"
+                        required
+                        minLength={5}
+                        maxLength={500}
+                        rows={3}
+                        value={adjustmentNotes}
+                        onChange={(event) =>
+                          setAdjustmentNotes(event.target.value)
+                        }
+                        placeholder="Explain why this stock adjustment is required..."
+                        className="w-full resize-y rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                      />
+                      <p className="mt-1 text-xs text-stone-400">
+                        Minimum 5 characters. Maximum 500 characters.
+                      </p>
+                    </div>
+                  </fieldset>
 
                   <div className="flex flex-col-reverse gap-2 border-t border-stone-100 pt-4 sm:flex-row sm:justify-end">
                     <button
@@ -1165,29 +1242,33 @@ export default function AdminInventoryPage() {
               {/* Minimum stock form */}
               {modalMode === "minimum" && (
                 <form onSubmit={handleUpdateMinimumStock} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="minimumStock"
-                      className="mb-2 block text-sm font-semibold text-stone-700"
-                    >
-                      Minimum Stock Threshold (
-                      {formatUnit(selectedItem.product.unit)})
-                    </label>
-                    <input
-                      id="minimumStock"
-                      type="number"
-                      min="0"
-                      step="0.001"
-                      required
-                      value={minimumStock}
-                      onChange={(event) => setMinimumStock(event.target.value)}
-                      className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                    />
-                    <p className="mt-2 text-xs text-stone-500">
-                      BuildMart will flag this product when its available
-                      quantity is at or below this threshold.
-                    </p>
-                  </div>
+                  <fieldset disabled={actionLoading} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="minimumStock"
+                        className="mb-2 block text-sm font-semibold text-stone-700"
+                      >
+                        Minimum Stock Threshold (
+                        {formatUnit(selectedItem.product.unit)})
+                      </label>
+                      <input
+                        id="minimumStock"
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        required
+                        value={minimumStock}
+                        onChange={(event) =>
+                          setMinimumStock(event.target.value)
+                        }
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                      />
+                      <p className="mt-2 text-xs text-stone-500">
+                        BuildMart will flag this product when its available
+                        quantity is at or below this threshold.
+                      </p>
+                    </div>
+                  </fieldset>
 
                   <div className="flex flex-col-reverse gap-2 border-t border-stone-100 pt-4 sm:flex-row sm:justify-end">
                     <button
@@ -1331,7 +1412,9 @@ export default function AdminInventoryPage() {
                               movementPagination.page - 1,
                             )
                           }
-                          disabled={movementPagination.page <= 1}
+                          disabled={
+                            movementPagination.page <= 1 || movementsLoading
+                          }
                           className="rounded-lg border border-stone-300 p-2 text-stone-600 hover:bg-stone-50 disabled:opacity-40"
                           aria-label="Previous movement page"
                         >
@@ -1346,7 +1429,7 @@ export default function AdminInventoryPage() {
                           }
                           disabled={
                             movementPagination.page >=
-                            movementPagination.totalPages
+                              movementPagination.totalPages || movementsLoading
                           }
                           className="rounded-lg border border-stone-300 p-2 text-stone-600 hover:bg-stone-50 disabled:opacity-40"
                           aria-label="Next movement page"

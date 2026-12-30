@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -105,29 +105,38 @@ type EditItem = {
   unitPrice: string;
 };
 
-const formatCurrency = (amount: string | number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Number(amount) || 0);
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
-const formatDate = (date: string) =>
-  new Date(date).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const dateTimeFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+const quantityFormatter = new Intl.NumberFormat("en-IN", {
+  maximumFractionDigits: 3,
+});
+
+const formatCurrency = (amount: string | number) =>
+  currencyFormatter.format(Number(amount) || 0);
+
+const formatDate = (date: string) => dateFormatter.format(new Date(date));
 
 const formatDateTime = (date: string) =>
-  new Date(date).toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  dateTimeFormatter.format(new Date(date));
 
 const formatUnit = (unit: string) => unit.replaceAll("_", " ");
 
@@ -183,52 +192,64 @@ export default function AdminPurchaseDetailsPage() {
   const [items, setItems] = useState<EditItem[]>([]);
   const [itemsChanged, setItemsChanged] = useState(false);
 
-  const loadPurchase = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError("");
+  const saveInProgressRef = useRef(false);
+  const actionInProgressRef = useRef(false);
+  const editOptionsControllerRef = useRef<AbortController | null>(null);
+  const editOptionsRequestRef = useRef(0);
 
-      const response = await apiRequest<PurchaseDetailsResponse>(
-        `/admin/purchases/${purchaseId}`,
-      );
+  const loadPurchase = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        setLoading(true);
+        setError("");
 
-      setPurchase(response.purchase);
-    } catch (err) {
-      setError(getErrorMessage(err, "Unable to load purchase details."));
-    } finally {
-      setLoading(false);
-    }
-  }, [purchaseId]);
+        const response = await apiRequest<PurchaseDetailsResponse>(
+          `/admin/purchases/${purchaseId}`,
+          { signal },
+        );
 
-  // Initial loading is handled through promise callbacks.
-  // This avoids synchronous state updates inside the effect.
-  useEffect(() => {
-    let active = true;
-
-    apiRequest<PurchaseDetailsResponse>(`/admin/purchases/${purchaseId}`)
-      .then((response) => {
-        if (!active) return;
+        if (signal?.aborted) return;
 
         setPurchase(response.purchase);
-        setError("");
-      })
-      .catch((err: unknown) => {
-        if (!active) return;
+      } catch (err) {
+        if (signal?.aborted) return;
 
         setError(getErrorMessage(err, "Unable to load purchase details."));
-      })
-      .finally(() => {
-        if (!active) return;
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [purchaseId],
+  );
 
-        setLoading(false);
-      });
+  useEffect(() => {
+    const controller = new AbortController();
 
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadPurchase(controller.signal);
+      }
+    });
+
+    return () => controller.abort();
+  }, [loadPurchase]);
+
+  useEffect(() => {
     return () => {
-      active = false;
+      editOptionsControllerRef.current?.abort();
     };
-  }, [purchaseId]);
+  }, []);
 
-  const loadEditOptions = async () => {
+  const loadEditOptions = useCallback(async () => {
+    editOptionsControllerRef.current?.abort();
+
+    const controller = new AbortController();
+    editOptionsControllerRef.current = controller;
+
+    const requestId = ++editOptionsRequestRef.current;
+
     try {
       setLoadingOptions(true);
       setActionError("");
@@ -236,58 +257,39 @@ export default function AdminPurchaseDetailsPage() {
       const [supplierResponse, productResponse] = await Promise.all([
         apiRequest<SupplierListResponse>(
           "/admin/suppliers?status=ACTIVE&page=1&limit=50",
+          { signal: controller.signal },
         ),
         apiRequest<ProductListResponse>(
           "/admin/products?status=ACTIVE&page=1&limit=50",
+          { signal: controller.signal },
         ),
       ]);
 
+      if (
+        controller.signal.aborted ||
+        requestId !== editOptionsRequestRef.current
+      ) {
+        return false;
+      }
+
       setSuppliers(supplierResponse.suppliers);
       setProducts(productResponse.products);
+
+      return true;
     } catch (err) {
+      if (controller.signal.aborted) return false;
+
       setActionError(
         getErrorMessage(err, "Unable to load suppliers and products."),
       );
-      throw err;
+
+      return false;
     } finally {
-      setLoadingOptions(false);
+      if (requestId === editOptionsRequestRef.current) {
+        setLoadingOptions(false);
+      }
     }
-  };
-
-  const beginEditing = async () => {
-    if (!purchase || purchase.status !== "DRAFT") return;
-
-    try {
-      await loadEditOptions();
-
-      setSupplierId(purchase.supplierId);
-      setNotes(purchase.notes ?? "");
-      setItems(
-        purchase.items.map((item) => ({
-          rowId: item.id,
-          productId: item.productId,
-          quantity: String(item.quantity),
-          unitPrice: String(item.unitPrice),
-        })),
-      );
-      setItemsChanged(false);
-      setEditing(true);
-      setActionError("");
-      setSuccessMessage("");
-    } catch {
-      // The loading function already displays the error.
-    }
-  };
-
-  const cancelEditing = () => {
-    if (!purchase) return;
-
-    setEditing(false);
-    setSupplierId(purchase.supplierId);
-    setNotes(purchase.notes ?? "");
-    setItemsChanged(false);
-    setActionError("");
-  };
+  }, []);
 
   const availableProducts = useMemo(() => {
     const productMap = new Map<string, ProductOption>();
@@ -312,9 +314,45 @@ export default function AdminPurchaseDetailsPage() {
     return Array.from(productMap.values());
   }, [products, purchase]);
 
-  const selectedSupplier = suppliers.find(
-    (supplier) => supplier.id === supplierId,
+  const selectedSupplier = useMemo(
+    () => suppliers.find((supplier) => supplier.id === supplierId),
+    [suppliers, supplierId],
   );
+
+  const beginEditing = async () => {
+    if (!purchase || purchase.status !== "DRAFT" || loadingOptions) return;
+
+    const loaded = await loadEditOptions();
+
+    if (!loaded) return;
+
+    setSupplierId(purchase.supplierId);
+    setNotes(purchase.notes ?? "");
+    setItems(
+      purchase.items.map((item) => ({
+        rowId: item.id,
+        productId: item.productId,
+        quantity: String(item.quantity),
+        unitPrice: String(item.unitPrice),
+      })),
+    );
+    setItemsChanged(false);
+    setEditing(true);
+    setActionError("");
+    setSuccessMessage("");
+  };
+
+  const cancelEditing = () => {
+    if (!purchase || saving) return;
+
+    editOptionsControllerRef.current?.abort();
+
+    setEditing(false);
+    setSupplierId(purchase.supplierId);
+    setNotes(purchase.notes ?? "");
+    setItemsChanged(false);
+    setActionError("");
+  };
 
   const addItem = () => {
     setItems((current) => [
@@ -326,6 +364,7 @@ export default function AdminPurchaseDetailsPage() {
         unitPrice: "",
       },
     ]);
+
     setItemsChanged(true);
   };
 
@@ -339,6 +378,7 @@ export default function AdminPurchaseDetailsPage() {
         item.rowId === rowId ? { ...item, [field]: value } : item,
       ),
     );
+
     setItemsChanged(true);
   };
 
@@ -363,10 +403,15 @@ export default function AdminPurchaseDetailsPage() {
     return Math.round(quantity * unitPrice * 100) / 100;
   };
 
-  const editedTotal = items.reduce((sum, item) => sum + getLineTotal(item), 0);
+  const editedTotal = useMemo(
+    () => items.reduce((sum, item) => sum + getLineTotal(item), 0),
+    [items],
+  );
 
   const savePurchase = async () => {
-    if (!purchase) return;
+    if (!purchase || saveInProgressRef.current || actionInProgressRef.current) {
+      return;
+    }
 
     setActionError("");
     setSuccessMessage("");
@@ -443,6 +488,7 @@ export default function AdminPurchaseDetailsPage() {
         setActionError("Please select an active supplier.");
         return;
       }
+
       payload.supplierId = supplierId;
     }
 
@@ -451,16 +497,11 @@ export default function AdminPurchaseDetailsPage() {
     }
 
     if (itemsChanged) {
-      payload.items = items.map((item) => ({
-        productId: item.productId,
-        quantity: Number(item.quantity),
-        unitPrice: Number(item.unitPrice),
-      }));
-
       const inactiveSelectedProduct = items.find((item) => {
         const product = availableProducts.find(
           (option) => option.id === item.productId,
         );
+
         return product && !product.isActive;
       });
 
@@ -470,12 +511,20 @@ export default function AdminPurchaseDetailsPage() {
         );
         return;
       }
+
+      payload.items = items.map((item) => ({
+        productId: item.productId,
+        quantity: Number(item.quantity),
+        unitPrice: Number(item.unitPrice),
+      }));
     }
 
     if (Object.keys(payload).length === 0) {
       setActionError("No changes have been made.");
       return;
     }
+
+    saveInProgressRef.current = true;
 
     try {
       setSaving(true);
@@ -495,12 +544,15 @@ export default function AdminPurchaseDetailsPage() {
     } catch (err) {
       setActionError(getErrorMessage(err, "Unable to update purchase."));
     } finally {
+      saveInProgressRef.current = false;
       setSaving(false);
     }
   };
 
   const updateStatus = async (nextStatus: "ORDERED" | "CANCELLED") => {
-    if (!purchase) return;
+    if (!purchase || actionInProgressRef.current || saveInProgressRef.current) {
+      return;
+    }
 
     const message =
       nextStatus === "ORDERED"
@@ -508,6 +560,8 @@ export default function AdminPurchaseDetailsPage() {
         : "Cancel this purchase? This action cannot be undone.";
 
     if (!window.confirm(message)) return;
+
+    actionInProgressRef.current = true;
 
     try {
       setActionLoading(true);
@@ -531,18 +585,23 @@ export default function AdminPurchaseDetailsPage() {
     } catch (err) {
       setActionError(getErrorMessage(err, "Unable to update purchase status."));
     } finally {
+      actionInProgressRef.current = false;
       setActionLoading(false);
     }
   };
 
   const receivePurchase = async () => {
-    if (!purchase) return;
+    if (!purchase || actionInProgressRef.current || saveInProgressRef.current) {
+      return;
+    }
 
     const confirmed = window.confirm(
       `Receive purchase ${purchase.purchaseNumber}?\n\nThis will add the listed quantities to inventory and create stock movement records. This action cannot be undone.`,
     );
 
     if (!confirmed) return;
+
+    actionInProgressRef.current = true;
 
     try {
       setActionLoading(true);
@@ -551,9 +610,7 @@ export default function AdminPurchaseDetailsPage() {
 
       const response = await apiRequest<PurchaseDetailsResponse>(
         `/admin/purchases/${purchase.id}/receive`,
-        {
-          method: "PATCH",
-        },
+        { method: "PATCH" },
       );
 
       setPurchase(response.purchase);
@@ -564,6 +621,7 @@ export default function AdminPurchaseDetailsPage() {
     } catch (err) {
       setActionError(getErrorMessage(err, "Unable to receive purchase."));
     } finally {
+      actionInProgressRef.current = false;
       setActionLoading(false);
     }
   };
@@ -614,7 +672,6 @@ export default function AdminPurchaseDetailsPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <Link
@@ -645,7 +702,7 @@ export default function AdminPurchaseDetailsPage() {
         <button
           type="button"
           onClick={() => void loadPurchase()}
-          disabled={isBusy}
+          disabled={isBusy || loading}
           className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
         >
           <RefreshCw size={16} />
@@ -653,22 +710,26 @@ export default function AdminPurchaseDetailsPage() {
         </button>
       </div>
 
-      {/* Messages */}
       {successMessage && (
-        <div className="flex items-start gap-2 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700"
+        >
           <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
           {successMessage}
         </div>
       )}
 
       {actionError && (
-        <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+        >
           <AlertCircle size={18} className="mt-0.5 shrink-0" />
           <span>{actionError}</span>
         </div>
       )}
 
-      {/* Purchase summary */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
@@ -717,7 +778,6 @@ export default function AdminPurchaseDetailsPage() {
         </div>
       </div>
 
-      {/* Action buttons */}
       {!editing && (
         <div className="flex flex-wrap gap-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm">
           {purchase.status === "DRAFT" && (
@@ -729,7 +789,7 @@ export default function AdminPurchaseDetailsPage() {
                 className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:opacity-50"
               >
                 <Edit3 size={17} />
-                Edit Purchase
+                {loadingOptions ? "Loading..." : "Edit Purchase"}
               </button>
 
               <button
@@ -801,7 +861,6 @@ export default function AdminPurchaseDetailsPage() {
         </div>
       )}
 
-      {/* Supplier information */}
       <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
         <div className="mb-5 flex items-center gap-2">
           <div className="rounded-lg bg-orange-100 p-2 text-orange-700">
@@ -918,7 +977,6 @@ export default function AdminPurchaseDetailsPage() {
         )}
       </div>
 
-      {/* Purchase items */}
       <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
         <div className="flex flex-col justify-between gap-3 border-b border-stone-200 px-5 py-4 sm:flex-row sm:items-center">
           <div className="flex items-center gap-2">
@@ -938,7 +996,8 @@ export default function AdminPurchaseDetailsPage() {
             <button
               type="button"
               onClick={addItem}
-              className="inline-flex items-center justify-center gap-2 rounded-lg bg-orange-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-orange-700"
+              disabled={saving}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-orange-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:opacity-50"
             >
               <Plus size={16} />
               Add Product
@@ -980,7 +1039,9 @@ export default function AdminPurchaseDetailsPage() {
                       <button
                         type="button"
                         onClick={() => removeItem(item.rowId)}
-                        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+                        disabled={saving}
+                        aria-label={`Remove item ${index + 1}`}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
                       >
                         <Trash2 size={15} />
                         Remove
@@ -989,11 +1050,16 @@ export default function AdminPurchaseDetailsPage() {
 
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
                       <div className="md:col-span-2">
-                        <label className="mb-1.5 block text-xs font-medium text-stone-600">
+                        <label
+                          htmlFor={`product-${item.rowId}`}
+                          className="mb-1.5 block text-xs font-medium text-stone-600"
+                        >
                           Product
                         </label>
                         <select
+                          id={`product-${item.rowId}`}
                           value={item.productId}
+                          disabled={saving}
                           onChange={(event) =>
                             updateItem(
                               item.rowId,
@@ -1001,7 +1067,7 @@ export default function AdminPurchaseDetailsPage() {
                               event.target.value,
                             )
                           }
-                          className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:opacity-50"
                         >
                           <option value="">Select product</option>
                           {availableProducts.map((product) => (
@@ -1024,14 +1090,19 @@ export default function AdminPurchaseDetailsPage() {
                       </div>
 
                       <div>
-                        <label className="mb-1.5 block text-xs font-medium text-stone-600">
+                        <label
+                          htmlFor={`quantity-${item.rowId}`}
+                          className="mb-1.5 block text-xs font-medium text-stone-600"
+                        >
                           Quantity
                         </label>
                         <input
+                          id={`quantity-${item.rowId}`}
                           type="number"
                           min="0.001"
                           step="0.001"
                           value={item.quantity}
+                          disabled={saving}
                           onChange={(event) =>
                             updateItem(
                               item.rowId,
@@ -1039,19 +1110,24 @@ export default function AdminPurchaseDetailsPage() {
                               event.target.value,
                             )
                           }
-                          className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                          className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:opacity-50"
                         />
                       </div>
 
                       <div>
-                        <label className="mb-1.5 block text-xs font-medium text-stone-600">
+                        <label
+                          htmlFor={`unit-price-${item.rowId}`}
+                          className="mb-1.5 block text-xs font-medium text-stone-600"
+                        >
                           Unit Price (₹)
                         </label>
                         <input
+                          id={`unit-price-${item.rowId}`}
                           type="number"
                           min="0"
                           step="0.01"
                           value={item.unitPrice}
+                          disabled={saving}
                           onChange={(event) =>
                             updateItem(
                               item.rowId,
@@ -1059,7 +1135,7 @@ export default function AdminPurchaseDetailsPage() {
                               event.target.value,
                             )
                           }
-                          className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                          className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:opacity-50"
                         />
                       </div>
                     </div>
@@ -1125,7 +1201,7 @@ export default function AdminPurchaseDetailsPage() {
                     </td>
 
                     <td className="px-5 py-4 text-right text-sm text-stone-700">
-                      {Number(item.quantity).toLocaleString("en-IN")}{" "}
+                      {quantityFormatter.format(Number(item.quantity))}{" "}
                       <span className="text-xs text-stone-500">
                         {formatUnit(item.product.unit)}
                       </span>
@@ -1166,7 +1242,6 @@ export default function AdminPurchaseDetailsPage() {
         </div>
       </div>
 
-      {/* Notes */}
       <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
         <div className="mb-4 flex items-center gap-2">
           <div className="rounded-lg bg-purple-100 p-2 text-purple-700">
@@ -1185,10 +1260,11 @@ export default function AdminPurchaseDetailsPage() {
             <textarea
               value={notes}
               onChange={(event) => setNotes(event.target.value)}
+              disabled={saving}
               maxLength={1000}
               rows={4}
               placeholder="Enter purchase notes (optional)..."
-              className="w-full resize-y rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+              className="w-full resize-y rounded-xl border border-stone-300 px-4 py-3 text-sm outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:opacity-50"
             />
             <p className="mt-1 text-right text-xs text-stone-400">
               {notes.length}/1000 characters
@@ -1201,7 +1277,6 @@ export default function AdminPurchaseDetailsPage() {
         )}
       </div>
 
-      {/* Record information */}
       <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
         <h3 className="mb-4 font-semibold text-stone-900">
           Record Information
@@ -1236,7 +1311,6 @@ export default function AdminPurchaseDetailsPage() {
         </div>
       </div>
 
-      {/* Edit form actions */}
       {editing && (
         <div className="sticky bottom-4 z-10 flex flex-col justify-end gap-3 rounded-2xl border border-stone-200 bg-white/95 p-4 shadow-lg backdrop-blur sm:flex-row">
           <button

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Plus,
@@ -75,36 +75,30 @@ type CategoriesResponse = {
   categories: Category[];
 };
 
-type ProductStatusResponse = {
-  success: boolean;
-  message: string;
-  product: {
-    id: string;
-    name: string;
-    sku: string;
-    isActive: boolean;
-    updatedAt: string;
-  };
-};
-
 const ITEMS_PER_PAGE = 10;
+const SEARCH_DEBOUNCE_MS = 350;
+
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
 
 const formatPrice = (price: string | number) => {
   const amount = Number(price);
 
-  if (!Number.isFinite(amount)) {
-    return "—";
-  }
-
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return Number.isFinite(amount) ? currencyFormatter.format(amount) : "—";
 };
 
-const formatUnit = (unit: string) => {
-  return unit.replaceAll("_", " ");
+const formatUnit = (unit: string) => unit.replaceAll("_", " ");
+
+const INITIAL_PAGINATION: Pagination = {
+  currentPage: 1,
+  limit: ITEMS_PER_PAGE,
+  totalProducts: 0,
+  totalPages: 1,
+  hasNextPage: false,
+  hasPreviousPage: false,
 };
 
 export default function AdminProductsPage() {
@@ -112,18 +106,12 @@ export default function AdminProductsPage() {
   const [categories, setCategories] = useState<Category[]>([]);
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [pricingType, setPricingType] = useState("");
   const [status, setStatus] = useState("ALL");
 
-  const [pagination, setPagination] = useState<Pagination>({
-    currentPage: 1,
-    limit: ITEMS_PER_PAGE,
-    totalProducts: 0,
-    totalPages: 1,
-    hasNextPage: false,
-    hasPreviousPage: false,
-  });
+  const [pagination, setPagination] = useState<Pagination>(INITIAL_PAGINATION);
 
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -132,24 +120,36 @@ export default function AdminProductsPage() {
   const [actionError, setActionError] = useState("");
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
 
+  const statusUpdateInProgressRef = useRef(false);
 
+  // Debounce search input to avoid an API request for every keystroke.
   useEffect(() => {
-    let active = true;
+    const timeoutId = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, SEARCH_DEBOUNCE_MS);
 
-    const load = async () => {
+    return () => window.clearTimeout(timeoutId);
+  }, [search]);
+
+  // Fetch products whenever an applied filter or page changes.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) return;
+
       setLoading(true);
+      setError("");
 
       try {
-        setError("");
-
         const params = new URLSearchParams({
           page: String(pagination.currentPage),
           limit: String(ITEMS_PER_PAGE),
           status,
         });
 
-        if (search.trim()) {
-          params.set("search", search.trim());
+        if (debouncedSearch) {
+          params.set("search", debouncedSearch);
         }
 
         if (categoryId) {
@@ -162,32 +162,29 @@ export default function AdminProductsPage() {
 
         const response = await apiRequest<ProductsResponse>(
           `/admin/products?${params.toString()}`,
+          { signal: controller.signal },
         );
 
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         setProducts(response.products);
         setPagination(response.pagination);
       } catch (err) {
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         setError(
           err instanceof Error ? err.message : "Unable to load products.",
         );
       } finally {
-        if (active) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
-    };
+    });
 
-    void load();
-
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [
-    search,
+    debouncedSearch,
     categoryId,
     pricingType,
     status,
@@ -195,72 +192,71 @@ export default function AdminProductsPage() {
     refreshKey,
   ]);
 
+  // Load categories independently so category failures do not block products.
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
 
-    const loadCategories = async () => {
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) return;
+
       try {
         const response = await apiRequest<CategoriesResponse>(
           "/admin/products/categories",
+          { signal: controller.signal },
         );
 
-        if (active) {
+        if (!controller.signal.aborted) {
           setCategories(response.categories);
+          setCategoryError("");
         }
       } catch (err) {
-        if (active) {
+        if (!controller.signal.aborted) {
           setCategoryError(
             err instanceof Error ? err.message : "Unable to load categories.",
           );
         }
       }
-    };
+    });
 
-    void loadCategories();
+    return () => controller.abort();
+  }, []);
 
-    return () => {
-      active = false;
-    };
+  const resetPage = useCallback(() => {
+    setPagination((current) =>
+      current.currentPage === 1 ? current : { ...current, currentPage: 1 },
+    );
   }, []);
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
-    setLoading(true);
-    setPagination((current) => ({
-      ...current,
-      currentPage: 1,
-    }));
+    resetPage();
   };
 
   const handleCategoryChange = (value: string) => {
     setCategoryId(value);
-    setLoading(true);
-    setPagination((current) => ({
-      ...current,
-      currentPage: 1,
-    }));
+    resetPage();
   };
 
   const handlePricingTypeChange = (value: string) => {
     setPricingType(value);
-    setLoading(true);
-    setPagination((current) => ({
-      ...current,
-      currentPage: 1,
-    }));
+    resetPage();
   };
 
   const handleStatusChange = (value: string) => {
     setStatus(value);
-    setLoading(true);
-    setPagination((current) => ({
-      ...current,
-      currentPage: 1,
-    }));
+    resetPage();
   };
 
   const handlePageChange = (page: number) => {
-    setLoading(true);
+    if (
+      loading ||
+      statusUpdateInProgressRef.current ||
+      page < 1 ||
+      page > pagination.totalPages
+    ) {
+      return;
+    }
+
     setPagination((current) => ({
       ...current,
       currentPage: page,
@@ -268,11 +264,14 @@ export default function AdminProductsPage() {
   };
 
   const handleRefresh = () => {
-    setLoading(true);
+    if (loading || statusUpdateInProgressRef.current) return;
+
     setRefreshKey((current) => current + 1);
   };
 
   const handleToggleStatus = async (product: Product) => {
+    if (statusUpdateInProgressRef.current || loading) return;
+
     const action = product.isActive ? "deactivate" : "activate";
 
     const confirmed = window.confirm(
@@ -281,45 +280,38 @@ export default function AdminProductsPage() {
 
     if (!confirmed) return;
 
+    statusUpdateInProgressRef.current = true;
+
     try {
       setActionError("");
       setStatusUpdatingId(product.id);
 
-      const response = await apiRequest<ProductStatusResponse>(
-        `/admin/products/${product.id}/status`,
-        {
-          method: "PATCH",
-          body: JSON.stringify({
-            isActive: !product.isActive,
-          }),
-        },
-      );
+      await apiRequest(`/admin/products/${product.id}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          isActive: !product.isActive,
+        }),
+      });
 
-      setProducts((current) =>
-        current.map((item) =>
-          item.id === product.id
-            ? {
-                ...item,
-                isActive: response.product.isActive,
-              }
-            : item,
-        ),
-      );
+      // Reload server-side filtered results and accurate pagination counts.
+      setRefreshKey((current) => current + 1);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : `Unable to ${action} product.`,
       );
     } finally {
+      statusUpdateInProgressRef.current = false;
       setStatusUpdatingId(null);
     }
   };
 
   const clearFilters = () => {
     setSearch("");
+    setDebouncedSearch("");
     setCategoryId("");
     setPricingType("");
     setStatus("ALL");
-    setLoading(true);
+
     setPagination((current) => ({
       ...current,
       currentPage: 1,
@@ -331,6 +323,9 @@ export default function AdminProductsPage() {
     categoryId !== "" ||
     pricingType !== "" ||
     status !== "ALL";
+
+  const activeProducts = products.filter((product) => product.isActive).length;
+  const inactiveProducts = products.length - activeProducts;
 
   return (
     <div className="space-y-6">
@@ -347,8 +342,8 @@ export default function AdminProductsPage() {
           <button
             type="button"
             onClick={handleRefresh}
-            disabled={loading}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
+            disabled={loading || statusUpdatingId !== null}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw size={17} className={loading ? "animate-spin" : ""} />
             Refresh
@@ -384,7 +379,7 @@ export default function AdminProductsPage() {
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-sm text-stone-500">Active Products</p>
           <p className="mt-2 text-2xl font-bold text-green-700">
-            {products.filter((product) => product.isActive).length}
+            {activeProducts}
           </p>
           <p className="mt-1 text-xs text-stone-400">On the current page</p>
         </div>
@@ -392,7 +387,7 @@ export default function AdminProductsPage() {
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-sm text-stone-500">Inactive Products</p>
           <p className="mt-2 text-2xl font-bold text-stone-600">
-            {products.filter((product) => !product.isActive).length}
+            {inactiveProducts}
           </p>
           <p className="mt-1 text-xs text-stone-400">On the current page</p>
         </div>
@@ -426,6 +421,7 @@ export default function AdminProductsPage() {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search name, SKU or brand..."
+              aria-label="Search products by name, SKU or brand"
               className="w-full rounded-xl border border-stone-300 py-2.5 pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -433,7 +429,9 @@ export default function AdminProductsPage() {
           <select
             value={categoryId}
             onChange={(event) => handleCategoryChange(event.target.value)}
-            className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+            aria-label="Filter by category"
+            disabled={loading || statusUpdatingId !== null}
+            className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:opacity-60"
           >
             <option value="">All Categories</option>
             {categories.map((category) => (
@@ -446,7 +444,9 @@ export default function AdminProductsPage() {
           <select
             value={pricingType}
             onChange={(event) => handlePricingTypeChange(event.target.value)}
-            className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+            aria-label="Filter by pricing type"
+            disabled={loading || statusUpdatingId !== null}
+            className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:opacity-60"
           >
             <option value="">All Pricing Types</option>
             <option value="FIXED">Fixed Price</option>
@@ -456,7 +456,9 @@ export default function AdminProductsPage() {
           <select
             value={status}
             onChange={(event) => handleStatusChange(event.target.value)}
-            className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+            aria-label="Filter by product status"
+            disabled={loading || statusUpdatingId !== null}
+            className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:opacity-60"
           >
             <option value="ALL">All Products</option>
             <option value="ACTIVE">Active Only</option>
@@ -465,7 +467,7 @@ export default function AdminProductsPage() {
         </div>
 
         {categoryError && (
-          <p className="mt-3 text-sm text-amber-700">
+          <p className="mt-3 text-sm text-amber-700" role="status">
             Category filter unavailable: {categoryError}
           </p>
         )}
@@ -473,7 +475,10 @@ export default function AdminProductsPage() {
 
       {/* Action error */}
       {actionError && (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        <div
+          className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+          role="alert"
+        >
           <p>{actionError}</p>
           <button
             type="button"
@@ -486,7 +491,10 @@ export default function AdminProductsPage() {
       )}
 
       {/* Product table */}
-      <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white">
+      <div
+        className="overflow-hidden rounded-2xl border border-stone-200 bg-white"
+        aria-busy={loading}
+      >
         <div className="flex flex-col justify-between gap-2 border-b border-stone-200 px-5 py-4 sm:flex-row sm:items-center">
           <div>
             <h3 className="font-semibold text-stone-900">Product Catalogue</h3>
@@ -509,7 +517,8 @@ export default function AdminProductsPage() {
             <button
               type="button"
               onClick={handleRefresh}
-              className="mt-3 font-semibold underline"
+              disabled={loading || statusUpdatingId !== null}
+              className="mt-3 font-semibold underline disabled:opacity-50"
             >
               Try again
             </button>
@@ -517,7 +526,12 @@ export default function AdminProductsPage() {
         )}
 
         {!error && loading && (
-          <div className="space-y-4 p-6">
+          <div
+            className="space-y-4 p-6"
+            role="status"
+            aria-live="polite"
+            aria-label="Loading products"
+          >
             {[1, 2, 3, 4].map((item) => (
               <div
                 key={item}
@@ -569,12 +583,25 @@ export default function AdminProductsPage() {
               <table className="w-full min-w-[950px] text-left">
                 <thead className="bg-stone-50 text-xs uppercase tracking-wider text-stone-500">
                   <tr>
-                    <th className="px-5 py-4 font-semibold">Product</th>
-                    <th className="px-5 py-4 font-semibold">Category</th>
-                    <th className="px-5 py-4 font-semibold">Pricing</th>
-                    <th className="px-5 py-4 font-semibold">Stock</th>
-                    <th className="px-5 py-4 font-semibold">Status</th>
-                    <th className="px-5 py-4 text-right font-semibold">
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Product
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Category
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Pricing
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Stock
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Status
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-5 py-4 text-right font-semibold"
+                    >
                       Actions
                     </th>
                   </tr>
@@ -637,9 +664,7 @@ export default function AdminProductsPage() {
                             {formatPrice(product.price)}
                           </p>
                           <p className="mt-1 text-xs text-stone-500">
-                            {product.pricingType === "AREA"
-                              ? `Per ${formatUnit(product.unit)}`
-                              : `Per ${formatUnit(product.unit)}`}
+                            Per {formatUnit(product.unit)}
                           </p>
                         </td>
 
@@ -683,7 +708,7 @@ export default function AdminProductsPage() {
                             <button
                               type="button"
                               onClick={() => void handleToggleStatus(product)}
-                              disabled={statusUpdatingId === product.id}
+                              disabled={statusUpdatingId !== null || loading}
                               title={
                                 product.isActive
                                   ? "Deactivate product"
@@ -694,6 +719,7 @@ export default function AdminProductsPage() {
                                   ? `Deactivate ${product.name}`
                                   : `Activate ${product.name}`
                               }
+                              aria-busy={statusUpdatingId === product.id}
                               className={`rounded-lg border p-2 transition disabled:cursor-not-allowed disabled:opacity-50 ${
                                 product.isActive
                                   ? "border-stone-200 text-stone-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
@@ -718,7 +744,12 @@ export default function AdminProductsPage() {
             {/* Pagination */}
             <div className="flex flex-col justify-between gap-3 border-t border-stone-200 px-5 py-4 sm:flex-row sm:items-center">
               <p className="text-sm text-stone-500">
-                Showing {(pagination.currentPage - 1) * pagination.limit + 1} to{" "}
+                Showing{" "}
+                {Math.min(
+                  (pagination.currentPage - 1) * pagination.limit + 1,
+                  pagination.totalProducts,
+                )}{" "}
+                to{" "}
                 {Math.min(
                   pagination.currentPage * pagination.limit,
                   pagination.totalProducts,
@@ -730,21 +761,35 @@ export default function AdminProductsPage() {
                 <button
                   type="button"
                   onClick={() => handlePageChange(pagination.currentPage - 1)}
-                  disabled={!pagination.hasPreviousPage || loading}
+                  disabled={
+                    !pagination.hasPreviousPage ||
+                    loading ||
+                    statusUpdatingId !== null
+                  }
+                  aria-label="Go to previous page"
                   className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <ChevronLeft size={16} />
                   Previous
                 </button>
 
-                <span className="px-2 text-sm font-semibold text-stone-700">
+                <span
+                  className="px-2 text-sm font-semibold text-stone-700"
+                  aria-current="page"
+                  aria-label={`Page ${pagination.currentPage}`}
+                >
                   {pagination.currentPage}
                 </span>
 
                 <button
                   type="button"
                   onClick={() => handlePageChange(pagination.currentPage + 1)}
-                  disabled={!pagination.hasNextPage || loading}
+                  disabled={
+                    !pagination.hasNextPage ||
+                    loading ||
+                    statusUpdatingId !== null
+                  }
+                  aria-label="Go to next page"
                   className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Next

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Search,
@@ -60,32 +60,36 @@ type CustomerStatusResponse = {
 
 const ITEMS_PER_PAGE = 10;
 
-const formatPrice = (price: string | number) => {
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const formatPrice = (price: string | number): string => {
   const amount = Number(price);
 
   if (!Number.isFinite(amount)) {
     return "—";
   }
 
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return currencyFormatter.format(amount);
 };
 
-const formatDate = (date: string) => {
+const formatDate = (date: string): string => {
   const parsedDate = new Date(date);
 
   if (Number.isNaN(parsedDate.getTime())) {
     return "—";
   }
 
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(parsedDate);
+  return dateFormatter.format(parsedDate);
 };
 
 export default function AdminCustomersPage() {
@@ -110,15 +114,14 @@ export default function AdminCustomersPage() {
   const [actionError, setActionError] = useState("");
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const statusUpdatingRef = useRef<Set<string>>(new Set());
 
-    const loadCustomers = async () => {
+  const fetchCustomers = useCallback(
+    async (signal: AbortSignal): Promise<void> => {
       setLoading(true);
+      setError("");
 
       try {
-        setError("");
-
         const params = new URLSearchParams({
           page: String(pagination.currentPage),
           limit: String(ITEMS_PER_PAGE),
@@ -126,40 +129,51 @@ export default function AdminCustomersPage() {
           sort,
         });
 
-        if (search.trim()) {
-          params.set("search", search.trim());
+        const trimmedSearch = search.trim();
+
+        if (trimmedSearch) {
+          params.set("search", trimmedSearch);
         }
 
         const response = await apiRequest<CustomersResponse>(
           `/admin/customers?${params.toString()}`,
+          { signal },
         );
 
-        if (!active) return;
+        if (signal.aborted) return;
 
         setCustomers(response.customers);
         setPagination(response.pagination);
       } catch (err) {
-        if (!active) return;
+        if (signal.aborted) return;
 
         setError(
           err instanceof Error ? err.message : "Unable to load customers.",
         );
       } finally {
-        if (active) {
+        if (!signal.aborted) {
           setLoading(false);
         }
       }
-    };
+    },
+    [pagination.currentPage, search, sort, status],
+  );
 
-    void loadCustomers();
+  useEffect(() => {
+    const controller = new AbortController();
+
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchCustomers(controller.signal);
+      }
+    });
 
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [search, status, sort, pagination.currentPage, refreshKey]);
+  }, [fetchCustomers, refreshKey]);
 
   const resetPage = () => {
-    setLoading(true);
     setPagination((current) => ({
       ...current,
       currentPage: 1,
@@ -182,7 +196,6 @@ export default function AdminCustomersPage() {
   };
 
   const handlePageChange = (page: number) => {
-    setLoading(true);
     setPagination((current) => ({
       ...current,
       currentPage: page,
@@ -190,11 +203,14 @@ export default function AdminCustomersPage() {
   };
 
   const handleRefresh = () => {
-    setLoading(true);
     setRefreshKey((current) => current + 1);
   };
 
   const handleToggleStatus = async (customer: Customer) => {
+    if (statusUpdatingRef.current.has(customer.id)) {
+      return;
+    }
+
     const action = customer.isActive ? "deactivate" : "activate";
 
     const confirmed = window.confirm(
@@ -203,10 +219,11 @@ export default function AdminCustomersPage() {
 
     if (!confirmed) return;
 
-    try {
-      setActionError("");
-      setStatusUpdatingId(customer.id);
+    statusUpdatingRef.current.add(customer.id);
+    setStatusUpdatingId(customer.id);
+    setActionError("");
 
+    try {
       const response = await apiRequest<CustomerStatusResponse>(
         `/admin/customers/${customer.id}/status`,
         {
@@ -232,6 +249,7 @@ export default function AdminCustomersPage() {
         err instanceof Error ? err.message : `Unable to ${action} customer.`,
       );
     } finally {
+      statusUpdatingRef.current.delete(customer.id);
       setStatusUpdatingId(null);
     }
   };
@@ -240,15 +258,17 @@ export default function AdminCustomersPage() {
     setSearch("");
     setStatus("ALL");
     setSort("NEWEST");
-    setLoading(true);
-    setPagination((current) => ({
-      ...current,
-      currentPage: 1,
-    }));
+    resetPage();
   };
 
   const hasFilters =
     search.trim() !== "" || status !== "ALL" || sort !== "NEWEST";
+
+  const activeCustomers = customers.filter(
+    (customer) => customer.isActive,
+  ).length;
+
+  const inactiveCustomers = customers.length - activeCustomers;
 
   return (
     <div className="space-y-6">
@@ -292,7 +312,7 @@ export default function AdminCustomersPage() {
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-sm text-stone-500">Active Customers</p>
           <p className="mt-2 text-2xl font-bold text-green-700">
-            {customers.filter((customer) => customer.isActive).length}
+            {activeCustomers}
           </p>
           <p className="mt-1 text-xs text-stone-400">On the current page</p>
         </div>
@@ -300,7 +320,7 @@ export default function AdminCustomersPage() {
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-sm text-stone-500">Inactive Customers</p>
           <p className="mt-2 text-2xl font-bold text-stone-600">
-            {customers.filter((customer) => !customer.isActive).length}
+            {inactiveCustomers}
           </p>
           <p className="mt-1 text-xs text-stone-400">On the current page</p>
         </div>
@@ -334,6 +354,7 @@ export default function AdminCustomersPage() {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search name, email or phone..."
+              aria-label="Search customers"
               className="w-full rounded-xl border border-stone-300 py-2.5 pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -341,6 +362,7 @@ export default function AdminCustomersPage() {
           <select
             value={status}
             onChange={(event) => handleStatusChange(event.target.value)}
+            aria-label="Filter customers by status"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="ALL">All Customers</option>
@@ -351,6 +373,7 @@ export default function AdminCustomersPage() {
           <select
             value={sort}
             onChange={(event) => handleSortChange(event.target.value)}
+            aria-label="Sort customers"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="NEWEST">Newest First</option>
@@ -571,6 +594,7 @@ export default function AdminCustomersPage() {
                                 ? `Deactivate ${customer.name}`
                                 : `Activate ${customer.name}`
                             }
+                            aria-busy={statusUpdatingId === customer.id}
                             className={`rounded-lg border p-2 transition disabled:cursor-not-allowed disabled:opacity-50 ${
                               customer.isActive
                                 ? "border-stone-200 text-stone-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600"

@@ -77,26 +77,32 @@ const statCards = [
   },
 ] as const;
 
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const quantityFormatter = new Intl.NumberFormat("en-IN", {
+  maximumFractionDigits: 3,
+});
+
 function formatCurrency(amount: number) {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return currencyFormatter.format(amount);
 }
 
 function formatDate(date: string) {
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(date));
+  return dateFormatter.format(new Date(date));
 }
 
 function formatQuantity(quantity: number) {
-  return new Intl.NumberFormat("en-IN", {
-    maximumFractionDigits: 3,
-  }).format(quantity);
+  return quantityFormatter.format(quantity);
 }
 
 function getStatusStyle(status: string) {
@@ -130,55 +136,44 @@ export default function AdminDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchDashboard = useCallback(async () => {
+  const fetchDashboard = useCallback(async (signal?: AbortSignal) => {
     try {
-      setError("");
+      setLoading(true);
+      setError(null);
 
-      const response = await apiRequest<DashboardResponse>("/admin/dashboard");
+      const response = await apiRequest<DashboardResponse>("/admin/dashboard", {
+        signal,
+      });
 
-      setDashboard(response.dashboard);
+      if (!signal?.aborted) {
+        setDashboard(response.dashboard);
+      }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to load dashboard data.",
-      );
+      if (!signal?.aborted) {
+        setError(
+          err instanceof Error ? err.message : "Unable to load dashboard data.",
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    let isActive = true;
+    const controller = new AbortController();
 
-    const loadDashboard = async () => {
-      try {
-        const response =
-          await apiRequest<DashboardResponse>("/admin/dashboard");
-
-        if (isActive) {
-          setDashboard(response.dashboard);
-          setError(null);
-        }
-      } catch (err) {
-        if (isActive) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Failed to load dashboard data.",
-          );
-        }
-      } finally {
-        if (isActive) {
-          setLoading(false);
-        }
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchDashboard(controller.signal);
       }
-    };
-
-    void loadDashboard();
+    });
 
     return () => {
-      isActive = false;
+      controller.abort();
     };
-  }, []);
+  }, [fetchDashboard]);
 
   const stats = dashboard?.stats;
 
