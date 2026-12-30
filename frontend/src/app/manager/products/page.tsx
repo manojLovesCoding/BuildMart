@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Plus,
@@ -89,23 +89,28 @@ type ProductStatusResponse = {
 
 const ITEMS_PER_PAGE = 10;
 
+const INITIAL_PAGINATION: Pagination = {
+  currentPage: 1,
+  limit: ITEMS_PER_PAGE,
+  totalProducts: 0,
+  totalPages: 1,
+  hasNextPage: false,
+  hasPreviousPage: false,
+};
+
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
 const formatPrice = (price: string | number) => {
   const amount = Number(price);
 
-  if (!Number.isFinite(amount)) {
-    return "—";
-  }
-
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return Number.isFinite(amount) ? currencyFormatter.format(amount) : "—";
 };
 
-const formatUnit = (unit: string) => {
-  return unit.replaceAll("_", " ");
-};
+const formatUnit = (unit: string) => unit.replaceAll("_", " ");
 
 export default function ManagerProductsPage() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -116,14 +121,7 @@ export default function ManagerProductsPage() {
   const [pricingType, setPricingType] = useState("");
   const [status, setStatus] = useState("ALL");
 
-  const [pagination, setPagination] = useState<Pagination>({
-    currentPage: 1,
-    limit: ITEMS_PER_PAGE,
-    totalProducts: 0,
-    totalPages: 1,
-    hasNextPage: false,
-    hasPreviousPage: false,
-  });
+  const [pagination, setPagination] = useState<Pagination>(INITIAL_PAGINATION);
 
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -132,84 +130,106 @@ export default function ManagerProductsPage() {
   const [actionError, setActionError] = useState("");
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
 
-  const fetchProducts = useCallback(async (): Promise<ProductsResponse> => {
-    const params = new URLSearchParams({
-      page: String(pagination.currentPage),
-      limit: String(ITEMS_PER_PAGE),
-      status,
-    });
+  const statusUpdateInProgress = useRef(false);
 
-    if (search.trim()) {
-      params.set("search", search.trim());
-    }
+  const fetchProducts = useCallback(
+    async (signal?: AbortSignal): Promise<ProductsResponse> => {
+      const params = new URLSearchParams({
+        page: String(pagination.currentPage),
+        limit: String(ITEMS_PER_PAGE),
+        status,
+      });
 
-    if (categoryId) {
-      params.set("categoryId", categoryId);
-    }
+      const trimmedSearch = search.trim();
 
-    if (pricingType) {
-      params.set("pricingType", pricingType);
-    }
+      if (trimmedSearch) {
+        params.set("search", trimmedSearch);
+      }
 
-    return apiRequest<ProductsResponse>(
-      `/manager/products?${params.toString()}`,
-    );
-  }, [search, categoryId, pricingType, status, pagination.currentPage]);
+      if (categoryId) {
+        params.set("categoryId", categoryId);
+      }
 
+      if (pricingType) {
+        params.set("pricingType", pricingType);
+      }
+
+      return apiRequest<ProductsResponse>(
+        `/manager/products?${params.toString()}`,
+        { signal },
+      );
+    },
+    [search, categoryId, pricingType, status, pagination.currentPage],
+  );
+
+  // Fetch products and cancel outdated requests.
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
 
-    fetchProducts()
-      .then((response) => {
-        if (!active) return;
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) return;
+
+      setLoading(true);
+      setError("");
+
+      try {
+        const response = await fetchProducts(controller.signal);
+
+        if (controller.signal.aborted) return;
 
         setProducts(response.products);
         setPagination(response.pagination);
         setError("");
-      })
-      .catch((err: unknown) => {
-        if (!active) return;
+      } catch (err) {
+        if (controller.signal.aborted) return;
 
         setError(
           err instanceof Error ? err.message : "Unable to load products.",
         );
-      })
-      .finally(() => {
-        if (active) {
+      } finally {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
-      });
+      }
+    });
 
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [fetchProducts, refreshKey]);
 
+  // Fetch categories independently.
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
 
-    apiRequest<CategoriesResponse>("/manager/products/categories")
-      .then((response) => {
-        if (active) {
-          setCategories(response.categories);
-          setCategoryError("");
-        }
-      })
-      .catch((err: unknown) => {
-        if (active) {
-          setCategoryError(
-            err instanceof Error ? err.message : "Unable to load categories.",
-          );
-        }
-      });
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) return;
+
+      try {
+        const response = await apiRequest<CategoriesResponse>(
+          "/manager/products/categories",
+          { signal: controller.signal },
+        );
+
+        if (controller.signal.aborted) return;
+
+        setCategories(response.categories);
+        setCategoryError("");
+      } catch (err) {
+        if (controller.signal.aborted) return;
+
+        setCategoryError(
+          err instanceof Error ? err.message : "Unable to load categories.",
+        );
+      }
+    });
 
     return () => {
-      active = false;
+      controller.abort();
     };
   }, []);
 
   const resetPage = () => {
-    setLoading(true);
     setPagination((current) => ({
       ...current,
       currentPage: 1,
@@ -237,7 +257,6 @@ export default function ManagerProductsPage() {
   };
 
   const handlePageChange = (page: number) => {
-    setLoading(true);
     setPagination((current) => ({
       ...current,
       currentPage: page,
@@ -245,11 +264,12 @@ export default function ManagerProductsPage() {
   };
 
   const handleRefresh = () => {
-    setLoading(true);
     setRefreshKey((current) => current + 1);
   };
 
   const handleToggleStatus = async (product: Product) => {
+    if (statusUpdateInProgress.current) return;
+
     const action = product.isActive ? "deactivate" : "activate";
 
     const confirmed = window.confirm(
@@ -258,10 +278,11 @@ export default function ManagerProductsPage() {
 
     if (!confirmed) return;
 
-    try {
-      setActionError("");
-      setStatusUpdatingId(product.id);
+    statusUpdateInProgress.current = true;
+    setStatusUpdatingId(product.id);
+    setActionError("");
 
+    try {
       const response = await apiRequest<ProductStatusResponse>(
         `/manager/products/${product.id}/status`,
         {
@@ -278,6 +299,7 @@ export default function ManagerProductsPage() {
             ? {
                 ...item,
                 isActive: response.product.isActive,
+                updatedAt: response.product.updatedAt,
               }
             : item,
         ),
@@ -287,6 +309,7 @@ export default function ManagerProductsPage() {
         err instanceof Error ? err.message : `Unable to ${action} product.`,
       );
     } finally {
+      statusUpdateInProgress.current = false;
       setStatusUpdatingId(null);
     }
   };
@@ -399,6 +422,7 @@ export default function ManagerProductsPage() {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search name, SKU or brand..."
+              aria-label="Search products by name, SKU or brand"
               className="w-full rounded-xl border border-stone-300 py-2.5 pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -406,6 +430,7 @@ export default function ManagerProductsPage() {
           <select
             value={categoryId}
             onChange={(event) => handleCategoryChange(event.target.value)}
+            aria-label="Filter by category"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="">All Categories</option>
@@ -419,6 +444,7 @@ export default function ManagerProductsPage() {
           <select
             value={pricingType}
             onChange={(event) => handlePricingTypeChange(event.target.value)}
+            aria-label="Filter by pricing type"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="">All Pricing Types</option>
@@ -429,6 +455,7 @@ export default function ManagerProductsPage() {
           <select
             value={status}
             onChange={(event) => handleStatusChange(event.target.value)}
+            aria-label="Filter by product status"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="ALL">All Products</option>
@@ -446,7 +473,10 @@ export default function ManagerProductsPage() {
 
       {/* Action error */}
       {actionError && (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+        >
           <p>{actionError}</p>
           <button
             type="button"
@@ -482,7 +512,8 @@ export default function ManagerProductsPage() {
             <button
               type="button"
               onClick={handleRefresh}
-              className="mt-3 font-semibold underline"
+              disabled={loading}
+              className="mt-3 font-semibold underline disabled:opacity-50"
             >
               Try again
             </button>
@@ -490,7 +521,11 @@ export default function ManagerProductsPage() {
         )}
 
         {!error && loading && (
-          <div className="space-y-4 p-6">
+          <div
+            className="space-y-4 p-6"
+            role="status"
+            aria-label="Loading products"
+          >
             {[1, 2, 3, 4].map((item) => (
               <div
                 key={item}
@@ -654,7 +689,7 @@ export default function ManagerProductsPage() {
                             <button
                               type="button"
                               onClick={() => void handleToggleStatus(product)}
-                              disabled={statusUpdatingId === product.id}
+                              disabled={statusUpdatingId !== null}
                               title={
                                 product.isActive
                                   ? "Deactivate product"

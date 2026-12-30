@@ -1,7 +1,6 @@
-
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Search,
@@ -68,29 +67,45 @@ const STATUS_OPTIONS = [
   "DELIVERED",
   "COLLECTED",
   "CANCELLED",
-];
+] as const;
 
-function formatCurrency(amount: number | string) {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(amount));
+const PAGE_SIZE = 10;
+
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const numberFormatter = new Intl.NumberFormat("en-IN");
+
+function formatCurrency(amount: number | string): string {
+  const value = Number(amount);
+
+  return Number.isFinite(value) ? currencyFormatter.format(value) : "—";
 }
 
-function formatDate(date: string) {
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(date));
+function formatDate(date: string): string {
+  const parsedDate = new Date(date);
+
+  if (Number.isNaN(parsedDate.getTime())) {
+    return "—";
+  }
+
+  return dateFormatter.format(parsedDate);
 }
 
-function formatStatus(status: string) {
+function formatStatus(status: string): string {
   return status.replaceAll("_", " ");
 }
 
-function getStatusStyle(status: string) {
+function getStatusStyle(status: string): string {
   switch (status) {
     case "DELIVERED":
     case "COLLECTED":
@@ -113,7 +128,7 @@ function getStatusStyle(status: string) {
   }
 }
 
-function getPaymentStyle(status: string) {
+function getPaymentStyle(status: string): string {
   switch (status) {
     case "PAID":
     case "COD_COLLECTED":
@@ -137,7 +152,7 @@ function getPaymentStyle(status: string) {
 export default function ManagerOrdersPage() {
   const [orders, setOrders] = useState<ManagerOrder[]>([]);
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("ALL");
+  const [status, setStatus] = useState<string>("ALL");
   const [page, setPage] = useState(1);
 
   const [pagination, setPagination] = useState<
@@ -147,68 +162,115 @@ export default function ManagerOrdersPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchOrdersData = useCallback(async (): Promise<OrdersResponse> => {
-    const params = new URLSearchParams({
-      page: String(page),
-      limit: "10",
-    });
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const refreshInProgressRef = useRef(false);
 
-    if (search.trim()) {
-      params.set("search", search.trim());
+  const fetchOrdersData = useCallback(
+    async (signal?: AbortSignal): Promise<OrdersResponse> => {
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: String(PAGE_SIZE),
+      });
+
+      const trimmedSearch = search.trim();
+
+      if (trimmedSearch) {
+        params.set("search", trimmedSearch);
+      }
+
+      if (status !== "ALL") {
+        params.set("status", status);
+      }
+
+      return apiRequest<OrdersResponse>(
+        `/manager/orders?${params.toString()}`,
+        { signal },
+      );
+    },
+    [page, search, status],
+  );
+
+  const refreshOrders = useCallback(async (): Promise<void> => {
+    if (refreshInProgressRef.current) {
+      return;
     }
 
-    if (status !== "ALL") {
-      params.set("status", status);
-    }
+    refreshInProgressRef.current = true;
 
-    return apiRequest<OrdersResponse>(
-      `/manager/orders?${params.toString()}`,
-    );
-  }, [page, search, status]);
+    activeControllerRef.current?.abort();
 
-  const refreshOrders = async () => {
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+
     setLoading(true);
     setError(null);
 
     try {
-      const response = await fetchOrdersData();
-      setOrders(response.orders);
-      setPagination(response.pagination);
+      const response = await fetchOrdersData(controller.signal);
+
+      if (!controller.signal.aborted) {
+        setOrders(response.orders);
+        setPagination(response.pagination);
+      }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to load orders.",
-      );
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "Unable to load orders.");
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        refreshInProgressRef.current = false;
+
+        if (activeControllerRef.current === controller) {
+          activeControllerRef.current = null;
+        }
+      }
     }
-  };
+  }, [fetchOrdersData]);
 
   useEffect(() => {
-    let isActive = true;
+    const controller = new AbortController();
 
-    fetchOrdersData()
-      .then((response) => {
-        if (isActive) {
+    activeControllerRef.current = controller;
+
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      try {
+        const response = await fetchOrdersData(controller.signal);
+
+        if (!controller.signal.aborted) {
           setOrders(response.orders);
           setPagination(response.pagination);
           setError(null);
         }
-      })
-      .catch((err: unknown) => {
-        if (isActive) {
+      } catch (err) {
+        if (!controller.signal.aborted) {
           setError(
             err instanceof Error ? err.message : "Unable to load orders.",
           );
         }
-      })
-      .finally(() => {
-        if (isActive) {
+      } finally {
+        if (!controller.signal.aborted) {
           setLoading(false);
+
+          if (activeControllerRef.current === controller) {
+            activeControllerRef.current = null;
+          }
         }
-      });
+      }
+    });
 
     return () => {
-      isActive = false;
+      controller.abort();
+
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+
+      refreshInProgressRef.current = false;
     };
   }, [fetchOrdersData]);
 
@@ -227,6 +289,14 @@ export default function ManagerOrdersPage() {
   };
 
   const handlePageChange = (newPage: number) => {
+    if (
+      loading ||
+      newPage < 1 ||
+      (pagination && newPage > pagination.totalPages)
+    ) {
+      return;
+    }
+
     setLoading(true);
     setError(null);
     setPage(newPage);
@@ -257,6 +327,7 @@ export default function ManagerOrdersPage() {
           type="button"
           onClick={() => void refreshOrders()}
           disabled={loading}
+          aria-busy={loading}
           className="inline-flex items-center justify-center gap-2 rounded-lg border border-stone-200 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
@@ -269,7 +340,7 @@ export default function ManagerOrdersPage() {
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-sm text-stone-500">Total matching orders</p>
           <p className="mt-2 text-2xl font-bold text-stone-900">
-            {pagination?.totalOrders.toLocaleString("en-IN") ?? "—"}
+            {pagination ? numberFormatter.format(pagination.totalOrders) : "—"}
           </p>
         </div>
 
@@ -363,7 +434,8 @@ export default function ManagerOrdersPage() {
           <button
             type="button"
             onClick={() => void refreshOrders()}
-            className="mt-3 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
+            disabled={loading}
+            className="mt-3 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             Try again
           </button>
@@ -382,7 +454,7 @@ export default function ManagerOrdersPage() {
 
           <span className="text-xs font-medium text-stone-400">
             {pagination
-              ? `${pagination.totalOrders} matching orders`
+              ? `${numberFormatter.format(pagination.totalOrders)} matching orders`
               : "Loading orders"}
           </span>
         </div>
@@ -391,15 +463,33 @@ export default function ManagerOrdersPage() {
           <table className="w-full min-w-[1050px] text-left text-sm">
             <thead className="bg-stone-50 text-xs text-stone-500">
               <tr>
-                <th className="px-5 py-4 font-semibold">Order</th>
-                <th className="px-5 py-4 font-semibold">Customer</th>
-                <th className="px-5 py-4 font-semibold">Date</th>
-                <th className="px-5 py-4 font-semibold">Items</th>
-                <th className="px-5 py-4 font-semibold">Amount</th>
-                <th className="px-5 py-4 font-semibold">Fulfillment</th>
-                <th className="px-5 py-4 font-semibold">Order status</th>
-                <th className="px-5 py-4 font-semibold">Payment</th>
-                <th className="px-5 py-4 text-right font-semibold">Action</th>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Order
+                </th>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Customer
+                </th>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Date
+                </th>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Items
+                </th>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Amount
+                </th>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Fulfillment
+                </th>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Order status
+                </th>
+                <th scope="col" className="px-5 py-4 font-semibold">
+                  Payment
+                </th>
+                <th scope="col" className="px-5 py-4 text-right font-semibold">
+                  Action
+                </th>
               </tr>
             </thead>
 
@@ -533,7 +623,7 @@ export default function ManagerOrdersPage() {
         <div className="flex flex-col justify-between gap-4 border-t border-stone-100 p-5 sm:flex-row sm:items-center">
           <p className="text-xs text-stone-500">
             {pagination && pagination.totalOrders > 0
-              ? `Page ${pagination.page} of ${pagination.totalPages} · ${pagination.totalOrders} orders`
+              ? `Page ${pagination.page} of ${pagination.totalPages} · ${numberFormatter.format(pagination.totalOrders)} orders`
               : "No orders to display"}
           </p>
 

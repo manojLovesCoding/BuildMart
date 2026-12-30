@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Search,
@@ -60,49 +60,50 @@ type CustomerStatusResponse = {
 
 const ITEMS_PER_PAGE = 10;
 
-const formatPrice = (price: string | number) => {
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const formatPrice = (price: string | number): string => {
   const amount = Number(price);
 
-  if (!Number.isFinite(amount)) {
-    return "—";
-  }
-
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return Number.isFinite(amount) ? currencyFormatter.format(amount) : "—";
 };
 
-const formatDate = (date: string) => {
+const formatDate = (date: string): string => {
   const parsedDate = new Date(date);
 
-  if (Number.isNaN(parsedDate.getTime())) {
-    return "—";
-  }
+  return Number.isNaN(parsedDate.getTime())
+    ? "—"
+    : dateFormatter.format(parsedDate);
+};
 
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(parsedDate);
+const INITIAL_PAGINATION: Pagination = {
+  currentPage: 1,
+  limit: ITEMS_PER_PAGE,
+  totalCustomers: 0,
+  totalPages: 1,
+  hasNextPage: false,
+  hasPreviousPage: false,
 };
 
 export default function ManagerCustomersPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [status, setStatus] = useState("ALL");
   const [sort, setSort] = useState("NEWEST");
 
-  const [pagination, setPagination] = useState<Pagination>({
-    currentPage: 1,
-    limit: ITEMS_PER_PAGE,
-    totalCustomers: 0,
-    totalPages: 1,
-    hasNextPage: false,
-    hasPreviousPage: false,
-  });
+  const [pagination, setPagination] = useState<Pagination>(INITIAL_PAGINATION);
 
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -110,8 +111,21 @@ export default function ManagerCustomersPage() {
   const [actionError, setActionError] = useState("");
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
 
+  const statusActionRef = useRef(false);
+  const statusRequestRef = useRef<AbortController | null>(null);
+
+  // Debounce search input to avoid sending a request for every keystroke.
   useEffect(() => {
-    let active = true;
+    const timeoutId = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 300);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [search]);
+
+  // Load customers and cancel outdated requests.
+  useEffect(() => {
+    const controller = new AbortController();
 
     const loadCustomers = async () => {
       try {
@@ -124,37 +138,47 @@ export default function ManagerCustomersPage() {
           sort,
         });
 
-        if (search.trim()) {
-          params.set("search", search.trim());
+        if (debouncedSearch) {
+          params.set("search", debouncedSearch);
         }
 
         const response = await apiRequest<CustomersResponse>(
           `/manager/customers?${params.toString()}`,
+          { signal: controller.signal },
         );
 
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         setCustomers(response.customers);
         setPagination(response.pagination);
       } catch (err) {
-        if (!active) return;
+        if (controller.signal.aborted) return;
 
         setError(
           err instanceof Error ? err.message : "Unable to load customers.",
         );
       } finally {
-        if (active) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
     };
 
-    void loadCustomers();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadCustomers();
+      }
+    });
 
+    return () => controller.abort();
+  }, [debouncedSearch, status, sort, pagination.currentPage, refreshKey]);
+
+  // Cancel an active status request when the page unmounts.
+  useEffect(() => {
     return () => {
-      active = false;
+      statusRequestRef.current?.abort();
     };
-  }, [search, status, sort, pagination.currentPage, refreshKey]);
+  }, []);
 
   const resetPage = () => {
     setLoading(true);
@@ -180,6 +204,15 @@ export default function ManagerCustomersPage() {
   };
 
   const handlePageChange = (page: number) => {
+    if (
+      loading ||
+      page < 1 ||
+      page > pagination.totalPages ||
+      page === pagination.currentPage
+    ) {
+      return;
+    }
+
     setLoading(true);
     setPagination((current) => ({
       ...current,
@@ -188,11 +221,15 @@ export default function ManagerCustomersPage() {
   };
 
   const handleRefresh = () => {
+    if (loading) return;
+
     setLoading(true);
     setRefreshKey((current) => current + 1);
   };
 
   const handleToggleStatus = async (customer: Customer) => {
+    if (statusActionRef.current) return;
+
     const action = customer.isActive ? "deactivate" : "activate";
 
     const confirmed = window.confirm(
@@ -200,6 +237,11 @@ export default function ManagerCustomersPage() {
     );
 
     if (!confirmed) return;
+
+    const controller = new AbortController();
+
+    statusActionRef.current = true;
+    statusRequestRef.current = controller;
 
     try {
       setActionError("");
@@ -209,11 +251,14 @@ export default function ManagerCustomersPage() {
         `/manager/customers/${customer.id}/status`,
         {
           method: "PATCH",
+          signal: controller.signal,
           body: JSON.stringify({
             isActive: !customer.isActive,
           }),
         },
       );
+
+      if (controller.signal.aborted) return;
 
       setCustomers((current) =>
         current.map((item) =>
@@ -226,19 +271,31 @@ export default function ManagerCustomersPage() {
         ),
       );
     } catch (err) {
+      if (controller.signal.aborted) return;
+
       setActionError(
         err instanceof Error ? err.message : `Unable to ${action} customer.`,
       );
     } finally {
-      setStatusUpdatingId(null);
+      if (!controller.signal.aborted) {
+        setStatusUpdatingId(null);
+      }
+
+      statusActionRef.current = false;
+
+      if (statusRequestRef.current === controller) {
+        statusRequestRef.current = null;
+      }
     }
   };
 
   const clearFilters = () => {
     setSearch("");
+    setDebouncedSearch("");
     setStatus("ALL");
     setSort("NEWEST");
     setLoading(true);
+
     setPagination((current) => ({
       ...current,
       currentPage: 1,
@@ -247,6 +304,12 @@ export default function ManagerCustomersPage() {
 
   const hasFilters =
     search.trim() !== "" || status !== "ALL" || sort !== "NEWEST";
+
+  const activeCustomers = customers.filter(
+    (customer) => customer.isActive,
+  ).length;
+
+  const inactiveCustomers = customers.length - activeCustomers;
 
   return (
     <div className="space-y-6">
@@ -263,7 +326,8 @@ export default function ManagerCustomersPage() {
           type="button"
           onClick={handleRefresh}
           disabled={loading}
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
+          aria-label="Refresh customers"
+          className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <RefreshCw size={17} className={loading ? "animate-spin" : ""} />
           Refresh
@@ -290,7 +354,7 @@ export default function ManagerCustomersPage() {
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-sm text-stone-500">Active Customers</p>
           <p className="mt-2 text-2xl font-bold text-green-700">
-            {customers.filter((customer) => customer.isActive).length}
+            {activeCustomers}
           </p>
           <p className="mt-1 text-xs text-stone-400">On the current page</p>
         </div>
@@ -298,7 +362,7 @@ export default function ManagerCustomersPage() {
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-sm text-stone-500">Inactive Customers</p>
           <p className="mt-2 text-2xl font-bold text-stone-600">
-            {customers.filter((customer) => !customer.isActive).length}
+            {inactiveCustomers}
           </p>
           <p className="mt-1 text-xs text-stone-400">On the current page</p>
         </div>
@@ -332,6 +396,7 @@ export default function ManagerCustomersPage() {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search name, email or phone..."
+              aria-label="Search customers by name, email or phone"
               className="w-full rounded-xl border border-stone-300 py-2.5 pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -339,6 +404,7 @@ export default function ManagerCustomersPage() {
           <select
             value={status}
             onChange={(event) => handleStatusChange(event.target.value)}
+            aria-label="Filter customers by status"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="ALL">All Customers</option>
@@ -349,6 +415,7 @@ export default function ManagerCustomersPage() {
           <select
             value={sort}
             onChange={(event) => handleSortChange(event.target.value)}
+            aria-label="Sort customers"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="NEWEST">Newest First</option>
@@ -398,7 +465,8 @@ export default function ManagerCustomersPage() {
             <button
               type="button"
               onClick={handleRefresh}
-              className="mt-3 font-semibold underline"
+              disabled={loading}
+              className="mt-3 font-semibold underline disabled:opacity-50"
             >
               Try again
             </button>
@@ -406,7 +474,11 @@ export default function ManagerCustomersPage() {
         )}
 
         {!error && loading && (
-          <div className="space-y-4 p-6">
+          <div
+            className="space-y-4 p-6"
+            role="status"
+            aria-label="Loading customers"
+          >
             {[1, 2, 3, 4].map((item) => (
               <div
                 key={item}
@@ -558,7 +630,7 @@ export default function ManagerCustomersPage() {
                           <button
                             type="button"
                             onClick={() => void handleToggleStatus(customer)}
-                            disabled={statusUpdatingId === customer.id}
+                            disabled={statusUpdatingId !== null}
                             title={
                               customer.isActive
                                 ? "Deactivate customer"

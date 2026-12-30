@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ClipboardList,
@@ -72,19 +72,28 @@ const sortOptions = [
   { value: "PURCHASE_NUMBER_DESC", label: "Purchase Number Z-A" },
 ];
 
-const formatCurrency = (amount: string | number) =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(amount));
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
 
-const formatDate = (date: string) =>
-  new Date(date).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const formatCurrency = (amount: string | number) =>
+  currencyFormatter.format(Number(amount));
+
+const formatDate = (date: string) => {
+  const parsedDate = new Date(date);
+
+  return Number.isNaN(parsedDate.getTime())
+    ? "—"
+    : dateFormatter.format(parsedDate);
+};
 
 const getStatusStyle = (status: PurchaseStatus) => {
   switch (status) {
@@ -121,7 +130,7 @@ export default function ManagerPurchasesPage() {
   const [sort, setSort] = useState<PurchaseSort>("NEWEST");
 
   const [page, setPage] = useState(1);
-  const [limit] = useState(10);
+  const limit = 10;
 
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(0);
@@ -129,49 +138,83 @@ export default function ManagerPurchasesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const loadPurchases = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError("");
+  const activeRequestRef = useRef<AbortController | null>(null);
 
-      const params = new URLSearchParams({
-        search: search.trim(),
-        status,
-        sort,
-        page: String(page),
-        limit: String(limit),
-      });
+  const loadPurchases = useCallback(
+    async (signal?: AbortSignal) => {
+      const controller = signal ? null : new AbortController();
+      const requestSignal = signal ?? controller!.signal;
 
-      const response = await apiRequest<PurchaseListResponse>(
-        `/manager/purchases?${params.toString()}`,
-      );
+      if (controller) {
+        activeRequestRef.current?.abort();
+        activeRequestRef.current = controller;
+      }
 
-      setPurchases(response.purchases);
-      setTotal(response.pagination.total);
-      setTotalPages(response.pagination.totalPages);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to load purchases.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [search, status, sort, page, limit]);
+      try {
+        setLoading(true);
+        setError("");
+
+        const params = new URLSearchParams({
+          search: search.trim(),
+          status,
+          sort,
+          page: String(page),
+          limit: String(limit),
+        });
+
+        const response = await apiRequest<PurchaseListResponse>(
+          `/manager/purchases?${params.toString()}`,
+          { signal: requestSignal },
+        );
+
+        if (requestSignal.aborted) return;
+
+        setPurchases(response.purchases);
+        setTotal(response.pagination.total);
+        setTotalPages(response.pagination.totalPages);
+      } catch (err) {
+        if (requestSignal.aborted) return;
+
+        setError(
+          err instanceof Error ? err.message : "Unable to load purchases.",
+        );
+      } finally {
+        if (!requestSignal.aborted) {
+          setLoading(false);
+        }
+
+        if (controller && activeRequestRef.current === controller) {
+          activeRequestRef.current = null;
+        }
+      }
+    },
+    [search, status, sort, page],
+  );
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
 
     const timeout = window.setTimeout(() => {
-      if (!cancelled) {
-        void loadPurchases();
+      if (!controller.signal.aborted) {
+        void loadPurchases(controller.signal);
       }
     }, 300);
 
     return () => {
-      cancelled = true;
       window.clearTimeout(timeout);
+      controller.abort();
     };
   }, [loadPurchases]);
+
+  useEffect(() => {
+    return () => {
+      activeRequestRef.current?.abort();
+    };
+  }, []);
+
+  const handleRefresh = () => {
+    void loadPurchases();
+  };
 
   const handleStatusChange = (value: string) => {
     setStatus(value);
@@ -191,9 +234,13 @@ export default function ManagerPurchasesPage() {
   const startRecord = total === 0 ? 0 : (page - 1) * limit + 1;
   const endRecord = Math.min(page * limit, total);
 
+  const productsPerPage = purchases.reduce(
+    (sum, purchase) => sum + purchase.totalItems,
+    0,
+  );
+
   return (
     <div className="space-y-6">
-      {/* Page Header */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h2 className="text-2xl font-bold text-stone-900">Purchases</h2>
@@ -211,7 +258,6 @@ export default function ManagerPurchasesPage() {
         </Link>
       </div>
 
-      {/* Summary */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
@@ -236,12 +282,7 @@ export default function ManagerPurchasesPage() {
                 Products Per Page
               </p>
               <p className="mt-2 text-2xl font-bold text-stone-900">
-                {loading
-                  ? "—"
-                  : purchases.reduce(
-                      (sum, purchase) => sum + purchase.totalItems,
-                      0,
-                    )}
+                {loading ? "—" : productsPerPage}
               </p>
             </div>
             <div className="rounded-xl bg-blue-100 p-3 text-blue-700">
@@ -251,7 +292,6 @@ export default function ManagerPurchasesPage() {
         </div>
       </div>
 
-      {/* Filters */}
       <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="mb-4 flex items-center gap-2">
           <Filter size={18} className="text-stone-500" />
@@ -269,6 +309,7 @@ export default function ManagerPurchasesPage() {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search purchase or supplier..."
+              aria-label="Search purchases or suppliers"
               className="w-full rounded-xl border border-stone-300 py-3 pl-10 pr-4 text-sm outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -276,6 +317,7 @@ export default function ManagerPurchasesPage() {
           <select
             value={status}
             onChange={(event) => handleStatusChange(event.target.value)}
+            aria-label="Filter purchases by status"
             className="rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             {statusOptions.map((option) => (
@@ -288,6 +330,7 @@ export default function ManagerPurchasesPage() {
           <select
             value={sort}
             onChange={(event) => handleSortChange(event.target.value)}
+            aria-label="Sort purchases"
             className="rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             {sortOptions.map((option) => (
@@ -301,7 +344,7 @@ export default function ManagerPurchasesPage() {
         <div className="mt-4 flex justify-end">
           <button
             type="button"
-            onClick={() => void loadPurchases()}
+            onClick={handleRefresh}
             disabled={loading}
             className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-stone-600 transition hover:bg-stone-100 disabled:opacity-50"
           >
@@ -311,13 +354,15 @@ export default function ManagerPurchasesPage() {
         </div>
       </div>
 
-      {/* Error */}
       {error && (
-        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+        >
           {error}
           <button
             type="button"
-            onClick={() => void loadPurchases()}
+            onClick={handleRefresh}
             className="ml-2 font-semibold underline"
           >
             Try again
@@ -325,7 +370,6 @@ export default function ManagerPurchasesPage() {
         </div>
       )}
 
-      {/* Purchase Table */}
       <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
         <div className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
           <div>
@@ -341,7 +385,10 @@ export default function ManagerPurchasesPage() {
         </div>
 
         {loading ? (
-          <div className="flex flex-col items-center justify-center py-16">
+          <div
+            role="status"
+            className="flex flex-col items-center justify-center py-16"
+          >
             <RefreshCw size={28} className="animate-spin text-orange-600" />
             <p className="mt-3 text-sm text-stone-500">Loading purchases...</p>
           </div>
@@ -449,7 +496,6 @@ export default function ManagerPurchasesPage() {
               </table>
             </div>
 
-            {/* Pagination */}
             <div className="flex flex-col gap-3 border-t border-stone-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-stone-500">
                 Showing{" "}
@@ -463,7 +509,7 @@ export default function ManagerPurchasesPage() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={page <= 1}
+                  disabled={page <= 1 || loading}
                   onClick={() => setPage((current) => current - 1)}
                   className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
@@ -477,7 +523,7 @@ export default function ManagerPurchasesPage() {
 
                 <button
                   type="button"
-                  disabled={page >= totalPages}
+                  disabled={page >= totalPages || loading}
                   onClick={() => setPage((current) => current + 1)}
                   className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >

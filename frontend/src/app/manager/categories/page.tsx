@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import Image from "next/image";
 import {
   Plus,
@@ -95,48 +101,60 @@ export default function ManagerCategoriesPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const fetchCategories = useCallback(async () => {
-    const params = new URLSearchParams({
-      page: String(currentPage),
-      limit: String(ITEMS_PER_PAGE),
-      status,
-    });
+  const savingRef = useRef(false);
+  const statusUpdatingRef = useRef(false);
 
-    if (search.trim()) {
-      params.set("search", search.trim());
-    }
+  const fetchCategories = useCallback(
+    async (signal: AbortSignal) => {
+      const params = new URLSearchParams({
+        page: String(currentPage),
+        limit: String(ITEMS_PER_PAGE),
+        status,
+      });
 
-    return apiRequest<CategoriesResponse>(
-      `/manager/categories?${params.toString()}`,
-    );
-  }, [search, status, currentPage]);
+      if (search.trim()) {
+        params.set("search", search.trim());
+      }
 
-  useEffect(() => {
-    let active = true;
+      setLoading(true);
+      setError("");
 
-    fetchCategories()
-      .then((response) => {
-        if (!active) return;
+      try {
+        const response = await apiRequest<CategoriesResponse>(
+          `/manager/categories?${params.toString()}`,
+          { signal },
+        );
+
+        if (signal.aborted) return;
 
         setCategories(response.categories);
         setPagination(response.pagination);
-        setError("");
-      })
-      .catch((err: unknown) => {
-        if (!active) return;
+      } catch (err) {
+        if (signal.aborted) return;
 
         setError(
           err instanceof Error ? err.message : "Unable to load categories.",
         );
-      })
-      .finally(() => {
-        if (active) {
+      } finally {
+        if (!signal.aborted) {
           setLoading(false);
         }
-      });
+      }
+    },
+    [search, status, currentPage],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchCategories(controller.signal);
+      }
+    });
 
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [fetchCategories, refreshKey]);
 
@@ -184,7 +202,7 @@ export default function ManagerCategoriesPage() {
   };
 
   const closeModal = () => {
-    if (saving) return;
+    if (savingRef.current) return;
 
     setModalOpen(false);
     setEditingCategory(null);
@@ -201,6 +219,8 @@ export default function ManagerCategoriesPage() {
 
   const handleSaveCategory = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (savingRef.current) return;
 
     setFormError("");
     setActionError("");
@@ -223,9 +243,11 @@ export default function ManagerCategoriesPage() {
       return;
     }
 
-    if (form.image.trim()) {
+    const image = form.image.trim();
+
+    if (image) {
       try {
-        const imageUrl = new URL(form.image.trim());
+        const imageUrl = new URL(image);
 
         if (!["http:", "https:"].includes(imageUrl.protocol)) {
           throw new Error();
@@ -240,33 +262,39 @@ export default function ManagerCategoriesPage() {
       name,
       slug: form.slug.trim() || undefined,
       description: form.description.trim() || null,
-      image: form.image.trim() || null,
+      image: image || null,
     };
 
+    savingRef.current = true;
+    setSaving(true);
+
     try {
-      setSaving(true);
+      let response: CategoryMutationResponse;
 
       if (editingCategory) {
-        const response = await apiRequest<CategoryMutationResponse>(
+        response = await apiRequest<CategoryMutationResponse>(
           `/manager/categories/${encodeURIComponent(editingCategory.id)}`,
           {
             method: "PATCH",
             body: JSON.stringify(payload),
           },
         );
-
-        setSuccessMessage(response.message || "Category updated successfully.");
       } else {
-        const response = await apiRequest<CategoryMutationResponse>(
+        response = await apiRequest<CategoryMutationResponse>(
           "/manager/categories",
           {
             method: "POST",
             body: JSON.stringify(payload),
           },
         );
-
-        setSuccessMessage(response.message || "Category created successfully.");
       }
+
+      setSuccessMessage(
+        response.message ||
+          (editingCategory
+            ? "Category updated successfully."
+            : "Category created successfully."),
+      );
 
       setModalOpen(false);
       setEditingCategory(null);
@@ -278,11 +306,14 @@ export default function ManagerCategoriesPage() {
         err instanceof Error ? err.message : "Unable to save category.",
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   const handleToggleStatus = async (category: Category) => {
+    if (statusUpdatingRef.current) return;
+
     const action = category.isActive ? "deactivate" : "activate";
 
     const confirmed = window.confirm(
@@ -293,10 +324,12 @@ export default function ManagerCategoriesPage() {
 
     if (!confirmed) return;
 
+    statusUpdatingRef.current = true;
+    setStatusUpdatingId(category.id);
+
     try {
       setActionError("");
       setSuccessMessage("");
-      setStatusUpdatingId(category.id);
 
       const response = await apiRequest<CategoryMutationResponse>(
         `/manager/categories/${encodeURIComponent(category.id)}/status`,
@@ -329,6 +362,7 @@ export default function ManagerCategoriesPage() {
         err instanceof Error ? err.message : `Unable to ${action} category.`,
       );
     } finally {
+      statusUpdatingRef.current = false;
       setStatusUpdatingId(null);
     }
   };
@@ -457,7 +491,10 @@ export default function ManagerCategoriesPage() {
       </div>
 
       {successMessage && (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+        <div
+          role="status"
+          className="flex items-start justify-between gap-3 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700"
+        >
           <p>{successMessage}</p>
           <button
             type="button"
@@ -470,7 +507,10 @@ export default function ManagerCategoriesPage() {
       )}
 
       {actionError && (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+        >
           <p>{actionError}</p>
           <button
             type="button"
@@ -513,7 +553,11 @@ export default function ManagerCategoriesPage() {
         )}
 
         {!error && loading && (
-          <div className="space-y-4 p-6">
+          <div
+            className="space-y-4 p-6"
+            role="status"
+            aria-label="Loading categories"
+          >
             {[1, 2, 3, 4].map((item) => (
               <div
                 key={item}
@@ -650,7 +694,7 @@ export default function ManagerCategoriesPage() {
                           <button
                             type="button"
                             onClick={() => void handleToggleStatus(category)}
-                            disabled={statusUpdatingId === category.id}
+                            disabled={statusUpdatingId !== null}
                             title={
                               category.isActive
                                 ? "Deactivate category"
@@ -727,10 +771,18 @@ export default function ManagerCategoriesPage() {
             }
           }}
         >
-          <div className="my-auto w-full max-w-xl rounded-2xl bg-white shadow-2xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manager-category-modal-title"
+            className="my-auto w-full max-w-xl rounded-2xl bg-white shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-stone-200 px-6 py-5">
               <div>
-                <h3 className="text-lg font-bold text-stone-900">
+                <h3
+                  id="manager-category-modal-title"
+                  className="text-lg font-bold text-stone-900"
+                >
                   {editingCategory ? "Edit Category" : "Create Category"}
                 </h3>
 
@@ -753,149 +805,149 @@ export default function ManagerCategoriesPage() {
             </div>
 
             <form onSubmit={handleSaveCategory}>
-              <div className="space-y-4 px-6 py-5">
-                <div>
-                  <label
-                    htmlFor="manager-category-name"
-                    className="mb-1.5 block text-sm font-semibold text-stone-700"
-                  >
-                    Category Name *
-                  </label>
+              <fieldset disabled={saving} className="contents">
+                <div className="space-y-4 px-6 py-5">
+                  <div>
+                    <label
+                      htmlFor="manager-category-name"
+                      className="mb-1.5 block text-sm font-semibold text-stone-700"
+                    >
+                      Category Name *
+                    </label>
 
-                  <input
-                    id="manager-category-name"
-                    type="text"
-                    required
-                    maxLength={100}
-                    value={form.name}
-                    onChange={(event) =>
-                      handleFormChange("name", event.target.value)
-                    }
-                    placeholder="e.g. Plywood"
-                    disabled={saving}
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
-                  />
-                </div>
+                    <input
+                      id="manager-category-name"
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={form.name}
+                      onChange={(event) =>
+                        handleFormChange("name", event.target.value)
+                      }
+                      placeholder="e.g. Plywood"
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
+                    />
+                  </div>
 
-                <div>
-                  <label
-                    htmlFor="manager-category-slug"
-                    className="mb-1.5 block text-sm font-semibold text-stone-700"
-                  >
-                    Slug
-                  </label>
+                  <div>
+                    <label
+                      htmlFor="manager-category-slug"
+                      className="mb-1.5 block text-sm font-semibold text-stone-700"
+                    >
+                      Slug
+                    </label>
 
-                  <input
-                    id="manager-category-slug"
-                    type="text"
-                    value={form.slug}
-                    onChange={(event) =>
-                      handleFormChange("slug", event.target.value)
-                    }
-                    placeholder="Auto-generated if left empty"
-                    disabled={saving}
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
-                  />
+                    <input
+                      id="manager-category-slug"
+                      type="text"
+                      value={form.slug}
+                      onChange={(event) =>
+                        handleFormChange("slug", event.target.value)
+                      }
+                      placeholder="Auto-generated if left empty"
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
+                    />
 
-                  <p className="mt-1 text-xs text-stone-400">
-                    A unique slug will be generated by the server if omitted.
-                  </p>
-                </div>
+                    <p className="mt-1 text-xs text-stone-400">
+                      A unique slug will be generated by the server if omitted.
+                    </p>
+                  </div>
 
-                <div>
-                  <label
-                    htmlFor="manager-category-description"
-                    className="mb-1.5 block text-sm font-semibold text-stone-700"
-                  >
-                    Description
-                  </label>
+                  <div>
+                    <label
+                      htmlFor="manager-category-description"
+                      className="mb-1.5 block text-sm font-semibold text-stone-700"
+                    >
+                      Description
+                    </label>
 
-                  <textarea
-                    id="manager-category-description"
-                    rows={3}
-                    maxLength={1000}
-                    value={form.description}
-                    onChange={(event) =>
-                      handleFormChange("description", event.target.value)
-                    }
-                    placeholder="Describe this category..."
-                    disabled={saving}
-                    className="w-full resize-y rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
-                  />
-                </div>
+                    <textarea
+                      id="manager-category-description"
+                      rows={3}
+                      maxLength={1000}
+                      value={form.description}
+                      onChange={(event) =>
+                        handleFormChange("description", event.target.value)
+                      }
+                      placeholder="Describe this category..."
+                      className="w-full resize-y rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
+                    />
+                  </div>
 
-                <div>
-                  <label
-                    htmlFor="manager-category-image"
-                    className="mb-1.5 block text-sm font-semibold text-stone-700"
-                  >
-                    Image URL
-                  </label>
+                  <div>
+                    <label
+                      htmlFor="manager-category-image"
+                      className="mb-1.5 block text-sm font-semibold text-stone-700"
+                    >
+                      Image URL
+                    </label>
 
-                  <input
-                    id="manager-category-image"
-                    type="url"
-                    value={form.image}
-                    onChange={(event) =>
-                      handleFormChange("image", event.target.value)
-                    }
-                    placeholder="https://example.com/category.jpg"
-                    disabled={saving}
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
-                  />
+                    <input
+                      id="manager-category-image"
+                      type="url"
+                      value={form.image}
+                      onChange={(event) =>
+                        handleFormChange("image", event.target.value)
+                      }
+                      placeholder="https://example.com/category.jpg"
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:bg-stone-100"
+                    />
 
-                  {form.image.trim() && (
-                    <div className="mt-3 flex items-center gap-3 rounded-xl border border-stone-200 p-3">
-                      <Image
-                        src={form.image}
-                        alt="Category preview"
-                        width={64}
-                        height={64}
-                        unoptimized
-                        className="h-16 w-16 rounded-lg object-cover"
-                        onError={(event) => {
-                          event.currentTarget.style.display = "none";
-                        }}
-                      />
+                    {form.image.trim() && (
+                      <div className="mt-3 flex items-center gap-3 rounded-xl border border-stone-200 p-3">
+                        <Image
+                          src={form.image}
+                          alt="Category preview"
+                          width={64}
+                          height={64}
+                          unoptimized
+                          className="h-16 w-16 rounded-lg object-cover"
+                          onError={(event) => {
+                            event.currentTarget.style.display = "none";
+                          }}
+                        />
 
-                      <p className="break-all text-xs text-stone-500">
-                        Image preview
-                      </p>
+                        <p className="break-all text-xs text-stone-500">
+                          Image preview
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {formError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+                    >
+                      {formError}
                     </div>
                   )}
                 </div>
 
-                {formError && (
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-                    {formError}
-                  </div>
-                )}
-              </div>
+                <div className="flex flex-col-reverse gap-2 border-t border-stone-200 px-6 py-4 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={closeModal}
+                    className="rounded-xl border border-stone-300 px-5 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
 
-              <div className="flex flex-col-reverse gap-2 border-t border-stone-200 px-6 py-4 sm:flex-row sm:justify-end">
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  disabled={saving}
-                  className="rounded-xl border border-stone-300 px-5 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {saving && <RefreshCw size={16} className="animate-spin" />}
 
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {saving && <RefreshCw size={16} className="animate-spin" />}
-
-                  {saving
-                    ? "Saving..."
-                    : editingCategory
-                      ? "Save Changes"
-                      : "Create Category"}
-                </button>
-              </div>
+                    {saving
+                      ? "Saving..."
+                      : editingCategory
+                        ? "Save Changes"
+                        : "Create Category"}
+                  </button>
+                </div>
+              </fieldset>
             </form>
           </div>
         </div>

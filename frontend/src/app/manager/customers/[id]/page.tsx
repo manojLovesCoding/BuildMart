@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -148,32 +148,30 @@ type CustomerStatusResponse = {
 
 const ITEMS_PER_PAGE = 10;
 
+const inrFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
 const formatPrice = (price: string | number) => {
   const amount = Number(price);
 
-  if (!Number.isFinite(amount)) {
-    return "—";
-  }
-
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return Number.isFinite(amount) ? inrFormatter.format(amount) : "—";
 };
 
 const formatDate = (date: string) => {
   const parsedDate = new Date(date);
 
-  if (Number.isNaN(parsedDate.getTime())) {
-    return "—";
-  }
-
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(parsedDate);
+  return Number.isNaN(parsedDate.getTime())
+    ? "—"
+    : dateFormatter.format(parsedDate);
 };
 
 const formatLabel = (value: string) =>
@@ -248,23 +246,30 @@ export default function ManagerCustomerDetailsPage() {
   const [actionError, setActionError] = useState("");
   const [statusUpdating, setStatusUpdating] = useState(false);
 
+  const statusUpdatingRef = useRef(false);
+
   // Fetch customer details.
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
 
-    const fetchCustomer = async () => {
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) return;
+
       try {
         setError("");
 
         const response = await apiRequest<CustomerResponse>(
           `/manager/customers/${customerId}`,
+          {
+            signal: controller.signal,
+          },
         );
 
-        if (active) {
+        if (!controller.signal.aborted) {
           setCustomer(response.customer);
         }
       } catch (err) {
-        if (active) {
+        if (!controller.signal.aborted) {
           setError(
             err instanceof Error
               ? err.message
@@ -272,37 +277,38 @@ export default function ManagerCustomerDetailsPage() {
           );
         }
       } finally {
-        if (active) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
-    };
+    });
 
-    void fetchCustomer();
-
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [customerId, refreshKey]);
 
   // Fetch paginated customer order history.
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
 
-    const fetchOrders = async () => {
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) return;
+
       try {
         setOrdersError("");
 
-        const params = new URLSearchParams({
+        const queryParams = new URLSearchParams({
           page: String(currentPage),
           limit: String(ITEMS_PER_PAGE),
         });
 
         const response = await apiRequest<CustomerOrdersResponse>(
-          `/manager/customers/${customerId}/orders?${params.toString()}`,
+          `/manager/customers/${customerId}/orders?${queryParams.toString()}`,
+          {
+            signal: controller.signal,
+          },
         );
 
-        if (active) {
+        if (!controller.signal.aborted) {
           setOrders(response.orders);
           setTotalOrders(
             response.pagination.totalOrders ?? response.pagination.total,
@@ -310,7 +316,7 @@ export default function ManagerCustomerDetailsPage() {
           setTotalPages(Math.max(response.pagination.totalPages, 1));
         }
       } catch (err) {
-        if (active) {
+        if (!controller.signal.aborted) {
           setOrdersError(
             err instanceof Error
               ? err.message
@@ -318,27 +324,25 @@ export default function ManagerCustomerDetailsPage() {
           );
         }
       } finally {
-        if (active) {
+        if (!controller.signal.aborted) {
           setOrdersLoading(false);
         }
       }
-    };
+    });
 
-    void fetchOrders();
-
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [customerId, currentPage, refreshKey]);
 
-  const handleRefresh = () => {
+  const handleRefresh = useCallback(() => {
     setLoading(true);
     setOrdersLoading(true);
+    setError("");
+    setOrdersError("");
     setRefreshKey((current) => current + 1);
-  };
+  }, []);
 
   const handleToggleStatus = async () => {
-    if (!customer) return;
+    if (!customer || statusUpdatingRef.current) return;
 
     const action = customer.isActive ? "deactivate" : "activate";
 
@@ -347,6 +351,8 @@ export default function ManagerCustomerDetailsPage() {
     );
 
     if (!confirmed) return;
+
+    statusUpdatingRef.current = true;
 
     try {
       setActionError("");
@@ -376,13 +382,14 @@ export default function ManagerCustomerDetailsPage() {
         err instanceof Error ? err.message : `Unable to ${action} customer.`,
       );
     } finally {
+      statusUpdatingRef.current = false;
       setStatusUpdating(false);
     }
   };
 
   if (loading && !customer) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-6" aria-busy="true">
         <div className="h-8 w-56 animate-pulse rounded-lg bg-stone-200" />
 
         <div className="h-40 animate-pulse rounded-2xl bg-stone-100" />
@@ -412,7 +419,10 @@ export default function ManagerCustomerDetailsPage() {
           Back to Customers
         </Link>
 
-        <div className="rounded-2xl border border-red-200 bg-red-50 p-6">
+        <div
+          className="rounded-2xl border border-red-200 bg-red-50 p-6"
+          role="alert"
+        >
           <div className="flex items-center gap-2 font-semibold text-red-700">
             <AlertCircle size={19} />
             Unable to load customer
@@ -464,6 +474,7 @@ export default function ManagerCustomerDetailsPage() {
           type="button"
           onClick={handleRefresh}
           disabled={loading || ordersLoading}
+          aria-label="Refresh customer details and order history"
           className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
         >
           <RefreshCw
@@ -519,6 +530,7 @@ export default function ManagerCustomerDetailsPage() {
             type="button"
             onClick={() => void handleToggleStatus()}
             disabled={statusUpdating}
+            aria-busy={statusUpdating}
             className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
               customer.isActive
                 ? "border-red-200 text-red-600 hover:bg-red-50"
@@ -536,7 +548,10 @@ export default function ManagerCustomerDetailsPage() {
         </div>
 
         {actionError && (
-          <div className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          <div
+            className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+            role="alert"
+          >
             <p>{actionError}</p>
 
             <button
@@ -833,7 +848,10 @@ export default function ManagerCustomerDetailsPage() {
 
         <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white">
           {ordersError && (
-            <div className="m-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            <div
+              className="m-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+              role="alert"
+            >
               <p className="font-semibold">Unable to load order history</p>
 
               <p className="mt-1">{ordersError}</p>
@@ -849,7 +867,7 @@ export default function ManagerCustomerDetailsPage() {
           )}
 
           {!ordersError && ordersLoading && (
-            <div className="space-y-4 p-5">
+            <div className="space-y-4 p-5" aria-busy="true">
               {[1, 2, 3].map((item) => (
                 <div
                   key={item}

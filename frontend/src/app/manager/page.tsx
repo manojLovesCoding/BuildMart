@@ -1,7 +1,6 @@
-
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -53,20 +52,63 @@ type DashboardResponse = {
   };
 };
 
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const numberFormatter = new Intl.NumberFormat("en-IN");
+
+const STAT_CARD_CONFIG = [
+  {
+    key: "totalOrders",
+    title: "Total Orders",
+    icon: ShoppingBag,
+    iconClass: "bg-blue-100 text-blue-600",
+    description: "All store orders",
+  },
+  {
+    key: "pendingOrders",
+    title: "Pending Orders",
+    icon: ClipboardList,
+    iconClass: "bg-orange-100 text-orange-600",
+    description: "Orders requiring attention",
+  },
+  {
+    key: "activeCustomers",
+    title: "Active Customers",
+    icon: Users,
+    iconClass: "bg-green-100 text-green-600",
+    description: "Registered active customers",
+  },
+  {
+    key: "activeProducts",
+    title: "Active Products",
+    icon: Boxes,
+    iconClass: "bg-purple-100 text-purple-600",
+    description: "Available store products",
+  },
+] as const;
+
 function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return currencyFormatter.format(amount);
 }
 
 function formatDate(date: string): string {
-  return new Date(date).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  const parsedDate = new Date(date);
+
+  if (Number.isNaN(parsedDate.getTime())) {
+    return "—";
+  }
+
+  return dateFormatter.format(parsedDate);
 }
 
 function formatStatus(status: string): string {
@@ -101,94 +143,110 @@ export default function ManagerDashboardPage() {
   const [dashboard, setDashboard] = useState<
     DashboardResponse["dashboard"] | null
   >(null);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchDashboardData =
-    useCallback(async (): Promise<DashboardResponse> => {
-      return apiRequest<DashboardResponse>("/manager/dashboard");
-    }, []);
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const requestInProgressRef = useRef(false);
 
-  const refreshDashboard = async () => {
+  const fetchDashboardData = useCallback(
+    async (signal?: AbortSignal): Promise<DashboardResponse> => {
+      return apiRequest<DashboardResponse>("/manager/dashboard", {
+        signal,
+      });
+    },
+    [],
+  );
+
+  const refreshDashboard = useCallback(async (): Promise<void> => {
+    if (requestInProgressRef.current) {
+      return;
+    }
+
+    requestInProgressRef.current = true;
+
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+
     setLoading(true);
     setError(null);
 
     try {
-      const response = await fetchDashboardData();
-      setDashboard(response.dashboard);
+      const response = await fetchDashboardData(controller.signal);
+
+      if (!controller.signal.aborted) {
+        setDashboard(response.dashboard);
+      }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load dashboard data.",
-      );
+      if (!controller.signal.aborted) {
+        setError(
+          err instanceof Error ? err.message : "Unable to load dashboard data.",
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        requestInProgressRef.current = false;
+
+        if (activeControllerRef.current === controller) {
+          activeControllerRef.current = null;
+        }
+      }
     }
-  };
+  }, [fetchDashboardData]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
 
-    fetchDashboardData()
-      .then((response) => {
-        if (!cancelled) {
+    activeControllerRef.current = controller;
+
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      requestInProgressRef.current = true;
+
+      try {
+        const response = await fetchDashboardData(controller.signal);
+
+        if (!controller.signal.aborted) {
           setDashboard(response.dashboard);
           setError(null);
         }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
+      } catch (err) {
+        if (!controller.signal.aborted) {
           setError(
             err instanceof Error
               ? err.message
               : "Unable to load dashboard data.",
           );
         }
-      })
-      .finally(() => {
-        if (!cancelled) {
+      } finally {
+        if (!controller.signal.aborted) {
           setLoading(false);
+          requestInProgressRef.current = false;
+
+          if (activeControllerRef.current === controller) {
+            activeControllerRef.current = null;
+          }
         }
-      });
+      }
+    });
 
     return () => {
-      cancelled = true;
+      controller.abort();
+
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+
+      requestInProgressRef.current = false;
     };
   }, [fetchDashboardData]);
 
   const stats = dashboard?.stats;
-
-  const statCards = [
-    {
-      title: "Total Orders",
-      value: stats?.totalOrders ?? 0,
-      icon: ShoppingBag,
-      iconClass: "bg-blue-100 text-blue-600",
-      description: "All store orders",
-    },
-    {
-      title: "Pending Orders",
-      value: stats?.pendingOrders ?? 0,
-      icon: ClipboardList,
-      iconClass: "bg-orange-100 text-orange-600",
-      description: "Orders requiring attention",
-    },
-    {
-      title: "Active Customers",
-      value: stats?.activeCustomers ?? 0,
-      icon: Users,
-      iconClass: "bg-green-100 text-green-600",
-      description: "Registered active customers",
-    },
-    {
-      title: "Active Products",
-      value: stats?.activeProducts ?? 0,
-      icon: Boxes,
-      iconClass: "bg-purple-100 text-purple-600",
-      description: "Available store products",
-    },
-  ];
 
   if (loading && !dashboard) {
     return (
@@ -208,16 +266,20 @@ export default function ManagerDashboardPage() {
       <div className="flex min-h-[60vh] items-center justify-center px-4">
         <div className="w-full max-w-md rounded-xl border border-red-200 bg-white p-6 text-center shadow-sm">
           <AlertTriangle className="mx-auto h-10 w-10 text-red-500" />
+
           <h2 className="mt-4 text-lg font-semibold text-gray-900">
             Unable to load dashboard
           </h2>
+
           <p className="mt-2 text-sm text-gray-600">{error}</p>
+
           <button
             type="button"
             onClick={() => void refreshDashboard()}
-            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-orange-700"
+            disabled={loading}
+            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <RefreshCw className="h-4 w-4" />
+            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             Try again
           </button>
         </div>
@@ -232,6 +294,7 @@ export default function ManagerDashboardPage() {
           <h1 className="text-2xl font-bold text-gray-900">
             Manager Dashboard
           </h1>
+
           <p className="mt-1 text-sm text-gray-500">
             Overview of store operations and daily activities.
           </p>
@@ -241,11 +304,10 @@ export default function ManagerDashboardPage() {
           type="button"
           onClick={() => void refreshDashboard()}
           disabled={loading}
+          aria-busy={loading}
           className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <RefreshCw
-            className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
-          />
+          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
           Refresh
         </button>
       </div>
@@ -255,16 +317,16 @@ export default function ManagerDashboardPage() {
           <div>
             <div className="flex items-center gap-2 text-orange-100">
               <Activity className="h-5 w-5" />
-              <span className="text-sm font-medium">
-                Store Operations
-              </span>
+              <span className="text-sm font-medium">Store Operations</span>
             </div>
+
             <h2 className="mt-2 text-xl font-bold">
               Welcome to your manager workspace
             </h2>
+
             <p className="mt-2 max-w-xl text-sm text-orange-50">
-              Monitor orders, manage products and inventory, and keep
-              store operations running smoothly.
+              Monitor orders, manage products and inventory, and keep store
+              operations running smoothly.
             </p>
           </div>
 
@@ -279,12 +341,13 @@ export default function ManagerDashboardPage() {
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {statCards.map((card) => {
+        {STAT_CARD_CONFIG.map((card) => {
           const Icon = card.icon;
+          const value = stats?.[card.key] ?? 0;
 
           return (
             <div
-              key={card.title}
+              key={card.key}
               className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
             >
               <div className="flex items-center justify-between">
@@ -292,8 +355,9 @@ export default function ManagerDashboardPage() {
                   <p className="text-sm font-medium text-gray-500">
                     {card.title}
                   </p>
+
                   <p className="mt-2 text-2xl font-bold text-gray-900">
-                    {card.value.toLocaleString("en-IN")}
+                    {numberFormatter.format(value)}
                   </p>
                 </div>
 
@@ -304,9 +368,7 @@ export default function ManagerDashboardPage() {
                 </div>
               </div>
 
-              <p className="mt-3 text-xs text-gray-500">
-                {card.description}
-              </p>
+              <p className="mt-3 text-xs text-gray-500">{card.description}</p>
             </div>
           );
         })}
@@ -316,9 +378,7 @@ export default function ManagerDashboardPage() {
         <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm xl:col-span-2">
           <div className="flex items-center justify-between border-b border-gray-200 px-5 py-4">
             <div>
-              <h2 className="font-semibold text-gray-900">
-                Recent Orders
-              </h2>
+              <h2 className="font-semibold text-gray-900">Recent Orders</h2>
               <p className="mt-1 text-xs text-gray-500">
                 Latest customer orders
               </p>
@@ -338,20 +398,27 @@ export default function ManagerDashboardPage() {
               <table className="w-full min-w-[650px] text-left text-sm">
                 <thead className="bg-gray-50 text-xs uppercase text-gray-500">
                   <tr>
-                    <th className="px-5 py-3 font-medium">Order</th>
-                    <th className="px-5 py-3 font-medium">Customer</th>
-                    <th className="px-5 py-3 font-medium">Date</th>
-                    <th className="px-5 py-3 font-medium">Amount</th>
-                    <th className="px-5 py-3 font-medium">Status</th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Order
+                    </th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Customer
+                    </th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Date
+                    </th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Amount
+                    </th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Status
+                    </th>
                   </tr>
                 </thead>
 
                 <tbody className="divide-y divide-gray-100">
                   {dashboard.recentOrders.map((order) => (
-                    <tr
-                      key={order.id}
-                      className="transition hover:bg-gray-50"
-                    >
+                    <tr key={order.id} className="transition hover:bg-gray-50">
                       <td className="whitespace-nowrap px-5 py-4">
                         <Link
                           href={`/manager/orders/${order.id}`}
@@ -388,9 +455,11 @@ export default function ManagerDashboardPage() {
           ) : (
             <div className="px-5 py-12 text-center">
               <ShoppingBag className="mx-auto h-9 w-9 text-gray-300" />
+
               <p className="mt-3 text-sm font-medium text-gray-700">
                 No recent orders
               </p>
+
               <p className="mt-1 text-xs text-gray-500">
                 Customer orders will appear here.
               </p>
@@ -401,9 +470,7 @@ export default function ManagerDashboardPage() {
         <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-gray-200 px-5 py-4">
             <div>
-              <h2 className="font-semibold text-gray-900">
-                Low Stock Alerts
-              </h2>
+              <h2 className="font-semibold text-gray-900">Low Stock Alerts</h2>
               <p className="mt-1 text-xs text-gray-500">
                 Products requiring attention
               </p>
@@ -423,6 +490,7 @@ export default function ManagerDashboardPage() {
                       <p className="truncate text-sm font-medium text-gray-900">
                         {product.name}
                       </p>
+
                       <p className="mt-1 text-xs text-gray-500">
                         SKU: {product.sku}
                       </p>
@@ -435,6 +503,7 @@ export default function ManagerDashboardPage() {
 
                   <div className="mt-3 flex items-center justify-between text-xs">
                     <span className="text-gray-500">Current stock</span>
+
                     <span className="font-semibold text-gray-900">
                       {product.quantity} {product.unit}
                     </span>
@@ -442,6 +511,7 @@ export default function ManagerDashboardPage() {
 
                   <div className="mt-1 flex items-center justify-between text-xs">
                     <span className="text-gray-500">Minimum stock</span>
+
                     <span className="text-gray-700">
                       {product.minStock} {product.unit}
                     </span>
@@ -462,9 +532,11 @@ export default function ManagerDashboardPage() {
           ) : (
             <div className="px-5 py-12 text-center">
               <Package className="mx-auto h-9 w-9 text-green-500" />
+
               <p className="mt-3 text-sm font-medium text-gray-700">
                 Inventory looks good
               </p>
+
               <p className="mt-1 text-xs text-gray-500">
                 No low-stock products found.
               </p>
@@ -474,12 +546,17 @@ export default function ManagerDashboardPage() {
       </div>
 
       {error && dashboard && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3"
+        >
           <p className="text-sm text-red-700">{error}</p>
+
           <button
             type="button"
             onClick={() => void refreshDashboard()}
-            className="shrink-0 text-sm font-medium text-red-700 hover:text-red-800"
+            disabled={loading}
+            className="shrink-0 text-sm font-medium text-red-700 hover:text-red-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
             Retry
           </button>
