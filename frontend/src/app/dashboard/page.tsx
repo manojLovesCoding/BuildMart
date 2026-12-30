@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "react-toastify";
 import {
-  ShoppingBag,
+  Hammer,
   Package,
   MapPin,
   UserRound,
@@ -81,7 +81,7 @@ function CustomerDashboardContent() {
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2">
             <div className="rounded-xl bg-orange-600 p-2 text-white">
-              <ShoppingBag size={23} />
+              <Hammer size={23} />
             </div>
 
             <span className="text-2xl font-extrabold tracking-tight text-gray-900">
@@ -134,7 +134,7 @@ function CustomerDashboardContent() {
             </div>
 
             <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl bg-white/15">
-              <ShoppingBag size={42} />
+              <Hammer size={42} />
             </div>
           </div>
 

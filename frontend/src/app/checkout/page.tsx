@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import {
-  ShoppingBag,
+  Hammer,
   ArrowLeft,
   MapPin,
   Truck,
@@ -601,7 +601,7 @@ function CheckoutContent() {
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-600 text-white">
-              <ShoppingBag size={21} />
+              <Hammer size={21} />
             </div>
 
             <span className="text-2xl font-extrabold tracking-tight text-stone-900">
@@ -930,7 +930,7 @@ function CheckoutContent() {
                   }`}
                 >
                   <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-green-50 text-green-600">
-                    <ShoppingBag size={22} />
+                    <Hammer size={22} />
                   </div>
 
                   <div className="min-w-0 flex-1">
@@ -1157,7 +1157,7 @@ function CheckoutContent() {
               ) : (
                 <>
                   Place Order
-                  <ShoppingBag size={18} />
+                  <Hammer size={18} />
                 </>
               )}
             </button>

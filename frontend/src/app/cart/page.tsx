@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
-  ShoppingBag,
+  Hammer,
   ArrowLeft,
   ShoppingCart,
   Plus,
@@ -266,7 +266,7 @@ function CartContent() {
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-600 text-white">
-              <ShoppingBag size={21} />
+              <Hammer size={21} />
             </div>
 
             <span className="text-2xl font-extrabold tracking-tight text-stone-900">
@@ -354,7 +354,7 @@ function CartContent() {
               href="/products"
               className="mt-7 inline-flex items-center gap-2 rounded-xl bg-orange-600 px-7 py-3.5 text-sm font-bold text-white transition hover:bg-orange-700"
             >
-              <ShoppingBag size={18} />
+              <Hammer size={18} />
               Browse Products
             </Link>
           </div>

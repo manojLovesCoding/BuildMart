@@ -1,10 +1,10 @@
-
 import Link from "next/link";
 import {
   ArrowRight,
   Blocks,
   Drill,
   Hammer,
+  Heart,
   Layers3,
   Package,
   PanelsTopLeft,
@@ -86,10 +86,7 @@ export default function Home() {
           </Link>
 
           <nav className="hidden items-center gap-8 md:flex">
-            <Link
-              href="/"
-              className="text-sm font-semibold text-orange-600"
-            >
+            <Link href="/" className="text-sm font-semibold text-orange-600">
               Home
             </Link>
 
@@ -151,8 +148,8 @@ export default function Home() {
 
             <p className="mt-6 max-w-xl text-base leading-8 text-stone-300 sm:text-lg">
               Discover quality plywood, glass, laminates, hardware and
-              professional tools. Get the right materials for every project
-              with BuildMart.
+              professional tools. Get the right materials for every project with
+              BuildMart.
             </p>
 
             <div className="mt-9 flex flex-wrap gap-4">
@@ -175,9 +172,7 @@ export default function Home() {
             <div className="mt-12 flex flex-wrap gap-8 border-t border-stone-800 pt-8">
               <div>
                 <p className="text-2xl font-bold text-white">Quality</p>
-                <p className="mt-1 text-sm text-stone-400">
-                  Trusted materials
-                </p>
+                <p className="mt-1 text-sm text-stone-400">Trusted materials</p>
               </div>
 
               <div>
@@ -189,9 +184,7 @@ export default function Home() {
 
               <div>
                 <p className="text-2xl font-bold text-white">Convenience</p>
-                <p className="mt-1 text-sm text-stone-400">
-                  Easy ordering
-                </p>
+                <p className="mt-1 text-sm text-stone-400">Easy ordering</p>
               </div>
             </div>
           </div>
@@ -439,7 +432,16 @@ export default function Home() {
         </div>
 
         <div className="border-t border-stone-800 px-4 py-6 text-center text-sm text-stone-500">
-          © {new Date().getFullYear()} BuildMart. All rights reserved.
+          <p>© {new Date().getFullYear()} BuildMart. All rights reserved.</p>
+
+          <p className="mt-2 flex items-center justify-center gap-1.5 text-stone-400">
+  Designed and Developed with
+  <Heart size={14} className="fill-red-500 text-red-500" />
+  by
+  <span className="font-semibold text-orange-500">
+    Manoj Kumar P V
+  </span>
+</p>
         </div>
       </footer>
     </main>

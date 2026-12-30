@@ -6,7 +6,6 @@ import Image from "next/image";
 import Link from "next/link";
 import {
   Search,
-  ShoppingBag,
   SlidersHorizontal,
   Package,
   ChevronLeft,
@@ -14,6 +13,7 @@ import {
   X,
   LoaderCircle,
   ImageIcon,
+  Hammer,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 
@@ -255,7 +255,7 @@ function ProductsContent() {
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-600 text-white">
-              <ShoppingBag size={21} />
+              <Hammer size={21} />
             </div>
             <span className="text-2xl font-extrabold tracking-tight text-stone-900">
               Build<span className="text-orange-600">Mart</span>

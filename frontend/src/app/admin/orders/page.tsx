@@ -6,7 +6,7 @@ import {
   Search,
   RefreshCw,
   Eye,
-  ShoppingBag,
+  Hammer,
   ChevronLeft,
   ChevronRight,
   X,
@@ -225,7 +225,7 @@ export default function AdminOrdersPage() {
       <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <div className="flex items-center gap-2 text-sm text-stone-500">
-            <ShoppingBag size={16} />
+            <Hammer size={16} />
             <span>Administration</span>
             <span>/</span>
             <span className="font-medium text-stone-800">Orders</span>
@@ -502,7 +502,7 @@ export default function AdminOrdersPage() {
               ) : (
                 <tr>
                   <td colSpan={9} className="px-5 py-16 text-center">
-                    <ShoppingBag size={32} className="mx-auto text-stone-300" />
+                    <Hammer size={32} className="mx-auto text-stone-300" />
                     <p className="mt-3 font-semibold text-stone-700">
                       No orders found
                     </p>

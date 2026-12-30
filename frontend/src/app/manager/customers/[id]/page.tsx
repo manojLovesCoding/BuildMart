@@ -9,7 +9,7 @@ import {
   Mail,
   Phone,
   MapPin,
-  ShoppingBag,
+  Hammer,
   CalendarDays,
   RefreshCw,
   Power,
@@ -602,7 +602,7 @@ export default function ManagerCustomerDetailsPage() {
             </div>
 
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-orange-50 text-orange-600">
-              <ShoppingBag size={23} />
+              <Hammer size={23} />
             </div>
           </div>
         </div>
@@ -746,7 +746,7 @@ export default function ManagerCustomerDetailsPage() {
 
         {customer.recentOrders.length === 0 ? (
           <div className="rounded-2xl border border-stone-200 bg-white px-5 py-12 text-center">
-            <ShoppingBag size={28} className="mx-auto text-stone-300" />
+            <Hammer size={28} className="mx-auto text-stone-300" />
 
             <p className="mt-3 font-semibold text-stone-800">
               No recent orders

@@ -9,7 +9,7 @@ import {
   ClipboardList,
   Package,
   RefreshCw,
-  ShoppingBag,
+  Hammer,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 
@@ -65,7 +65,7 @@ const numberFormatter = new Intl.NumberFormat("en-IN");
 const statCardConfig = [
   {
     title: "Total Orders",
-    icon: ShoppingBag,
+    icon: Hammer,
     iconClass: "bg-blue-100 text-blue-600",
     description: "All store orders",
   },
@@ -408,7 +408,7 @@ export default function EmployeeDashboardPage() {
             </div>
           ) : (
             <div className="px-5 py-12 text-center">
-              <ShoppingBag className="mx-auto h-9 w-9 text-gray-300" />
+              <Hammer className="mx-auto h-9 w-9 text-gray-300" />
               <p className="mt-3 text-sm font-medium text-gray-700">
                 No recent orders
               </p>

@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useState } from "react";
@@ -6,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
-  ShoppingBag,
+  Hammer,
   Package,
   Tags,
   Warehouse,
@@ -16,7 +15,6 @@ import {
   Menu,
   X,
   LogOut,
-  Store,
   ChevronRight,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
@@ -30,7 +28,7 @@ const navigation = [
   {
     label: "Orders",
     href: "/manager/orders",
-    icon: ShoppingBag,
+    icon: Hammer,
   },
   {
     label: "Products",
@@ -122,7 +120,7 @@ export default function ManagerShell({
             className="flex items-center gap-3"
           >
             <div className="rounded-xl bg-orange-600 p-2.5 text-white">
-              <Store size={23} />
+              <Hammer size={23} />
             </div>
 
             <div>
@@ -191,7 +189,7 @@ export default function ManagerShell({
                 {user?.name || "Manager"}
               </p>
               <p className="text-xs font-medium text-gray-500">
-                Store Manager
+                Hammer Manager
               </p>
             </div>
           </div>
@@ -227,7 +225,7 @@ export default function ManagerShell({
                 Manager Workspace
               </p>
               <p className="hidden text-xs text-gray-500 sm:block">
-                Manage store operations
+                Manage Hammer operations
               </p>
             </div>
           </div>

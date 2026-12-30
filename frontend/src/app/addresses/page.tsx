@@ -11,7 +11,7 @@ import {
 } from "react";
 import Link from "next/link";
 import {
-  ShoppingBag,
+  Hammer,
   MapPin,
   Plus,
   Pencil,
@@ -350,7 +350,7 @@ function AddressesContent() {
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2">
             <div className="rounded-xl bg-orange-600 p-2 text-white">
-              <ShoppingBag size={23} />
+              <Hammer size={23} />
             </div>
 
             <span className="text-2xl font-extrabold tracking-tight text-gray-900">

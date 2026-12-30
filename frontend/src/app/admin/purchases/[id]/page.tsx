@@ -25,7 +25,7 @@ import {
   IndianRupee,
   AlertCircle,
   Boxes,
-  ShoppingBag,
+  Hammer,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 
@@ -1009,7 +1009,7 @@ export default function AdminPurchaseDetailsPage() {
           <div className="space-y-4 p-5">
             {items.length === 0 ? (
               <div className="rounded-xl border border-dashed border-stone-300 py-10 text-center">
-                <ShoppingBag size={30} className="mx-auto text-stone-300" />
+                <Hammer size={30} className="mx-auto text-stone-300" />
                 <p className="mt-3 text-sm text-stone-500">
                   No products added yet.
                 </p>

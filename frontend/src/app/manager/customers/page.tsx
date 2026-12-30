@@ -6,7 +6,7 @@ import {
   Search,
   RefreshCw,
   Users,
-  ShoppingBag,
+  Hammer,
   MapPin,
   Mail,
   Phone,
@@ -580,7 +580,7 @@ export default function ManagerCustomersPage() {
 
                       <td className="px-5 py-4">
                         <p className="flex items-center gap-2 text-sm font-semibold text-stone-800">
-                          <ShoppingBag size={15} className="text-stone-400" />
+                          <Hammer size={15} className="text-stone-400" />
                           {customer.totalOrders}
                         </p>
                       </td>

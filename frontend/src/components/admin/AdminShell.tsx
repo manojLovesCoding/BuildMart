@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
-  ShoppingBag,
+  Hammer,
   Package,
   Tags,
   Warehouse,
@@ -18,7 +18,6 @@ import {
   Menu,
   X,
   LogOut,
-  Store,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 
@@ -32,7 +31,7 @@ const navigation = [
   {
     label: "Orders",
     href: "/admin/orders",
-    icon: ShoppingBag,
+    icon: Hammer,
     available: true,
   },
   {
@@ -148,7 +147,7 @@ export default function AdminShell({
             onClick={() => setSidebarOpen(false)}
           >
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-600">
-              <Store size={22} />
+              <Hammer size={22} />
             </div>
 
             <div>

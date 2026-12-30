@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  ShoppingBag,
   ArrowLeft,
   Package,
   Truck,
@@ -20,6 +19,7 @@ import {
   XCircle,
   ChevronLeft,
   ChevronRight,
+  Hammer,
 } from "lucide-react";
 import { toast } from "react-toastify";
 
@@ -403,7 +403,7 @@ function CustomerOrdersContent() {
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2">
             <div className="rounded-xl bg-orange-600 p-2 text-white">
-              <ShoppingBag size={23} />
+              <Hammer size={23} />
             </div>
 
             <span className="text-2xl font-extrabold tracking-tight text-gray-900">
@@ -569,7 +569,7 @@ function CustomerOrdersContent() {
         {!loading && !error && summary.total === 0 && (
           <div className="rounded-2xl border border-gray-200 bg-white px-6 py-16 text-center shadow-sm">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-orange-50 text-orange-600">
-              <ShoppingBag size={30} />
+              <Hammer size={30} />
             </div>
 
             <h2 className="mt-5 text-xl font-bold text-gray-900">
@@ -989,7 +989,7 @@ function CustomerOrdersContent() {
           <section className="mt-8 flex flex-col gap-4 rounded-2xl border border-orange-100 bg-orange-50 p-6 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4">
               <div className="rounded-xl bg-white p-3 text-orange-600">
-                <ShoppingBag size={25} />
+                <Hammer size={25} />
               </div>
 
               <div>

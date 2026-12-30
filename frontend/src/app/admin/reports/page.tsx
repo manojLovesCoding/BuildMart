@@ -11,7 +11,7 @@ import {
   IndianRupee,
   Package,
   RefreshCw,
-  ShoppingBag,
+  Hammer,
   ShoppingCart,
   Truck,
   Users,
@@ -1164,7 +1164,7 @@ export default function AdminReportsPage() {
                 const Icon =
                   item.fulfillmentType === "HOME_DELIVERY"
                     ? Truck
-                    : ShoppingBag;
+                    : Hammer;
 
                 return (
                   <div
@@ -1454,7 +1454,7 @@ export default function AdminReportsPage() {
             title="Total Purchases"
             value={purchases ? formatNumber(purchases.totalPurchases) : "—"}
             description="Purchases created in selected period"
-            icon={ShoppingBag}
+            icon={Hammer}
             iconStyle="bg-blue-100 text-blue-700"
           />
 

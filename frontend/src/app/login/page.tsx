@@ -11,7 +11,7 @@ import {
   LockKeyhole,
   Mail,
   ArrowRight,
-  ShoppingBag,
+  Hammer,
 } from "lucide-react";
 import { toast } from "react-toastify";
 import { useAuth } from "@/context/AuthContext";
@@ -93,7 +93,7 @@ export default function LoginPage() {
 
           <Link href="/" className="relative z-10 flex items-center gap-3">
             <div className="rounded-xl bg-white p-2 text-orange-600">
-              <ShoppingBag size={27} />
+              <Hammer size={27} />
             </div>
 
             <span className="text-2xl font-extrabold tracking-tight">
@@ -128,7 +128,7 @@ export default function LoginPage() {
               href="/"
               className="mb-8 inline-flex items-center gap-2 text-xl font-extrabold text-orange-600 md:hidden"
             >
-              <ShoppingBag size={25} />
+              <Hammer size={25} />
               BuildMart
             </Link>
 

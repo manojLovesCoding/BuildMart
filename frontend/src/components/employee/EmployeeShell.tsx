@@ -6,13 +6,12 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
-  ShoppingBag,
+  Hammer,
   Package,
   Warehouse,
   Menu,
   X,
   LogOut,
-  Store,
   ChevronRight,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
@@ -26,7 +25,7 @@ const navigation = [
   {
     label: "Orders",
     href: "/employee/orders",
-    icon: ShoppingBag,
+    icon: Hammer,
   },
   {
     label: "Products",
@@ -98,7 +97,7 @@ export default function EmployeeShell({
             className="flex items-center gap-3"
           >
             <div className="rounded-xl bg-orange-600 p-2.5 text-white">
-              <Store size={23} />
+              <Hammer size={23} />
             </div>
 
             <div>
@@ -124,7 +123,7 @@ export default function EmployeeShell({
         {/* Navigation */}
         <div className="flex-1 overflow-y-auto px-4 py-6">
           <p className="mb-3 px-3 text-xs font-bold uppercase tracking-wider text-gray-400">
-            Store Operations
+            Hammer Operations
           </p>
 
           <nav className="space-y-1">
@@ -167,7 +166,7 @@ export default function EmployeeShell({
                 {user?.name || "Employee"}
               </p>
               <p className="text-xs font-medium text-gray-500">
-                Store Employee
+                Hammer Employee
               </p>
             </div>
           </div>
@@ -203,7 +202,7 @@ export default function EmployeeShell({
                 Employee Workspace
               </p>
               <p className="hidden text-xs text-gray-500 sm:block">
-                Store operations and customer orders
+                Hammer operations and customer orders
               </p>
             </div>
           </div>
