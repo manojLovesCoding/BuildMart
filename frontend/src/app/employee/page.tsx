@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -48,20 +48,41 @@ type DashboardResponse = {
   };
 };
 
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const numberFormatter = new Intl.NumberFormat("en-IN");
+
+const statCardConfig = [
+  {
+    title: "Total Orders",
+    icon: ShoppingBag,
+    iconClass: "bg-blue-100 text-blue-600",
+    description: "All store orders",
+  },
+  {
+    title: "Pending Orders",
+    icon: ClipboardList,
+    iconClass: "bg-orange-100 text-orange-600",
+    description: "Orders requiring attention",
+  },
+] as const;
+
 function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return currencyFormatter.format(amount);
 }
 
 function formatDate(date: string): string {
-  return new Date(date).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return dateFormatter.format(new Date(date));
 }
 
 function formatStatus(status: string): string {
@@ -99,12 +120,23 @@ export default function EmployeeDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchDashboardData =
-    useCallback(async (): Promise<DashboardResponse> => {
-      return apiRequest<DashboardResponse>("/employee/dashboard");
-    }, []);
+  const refreshInProgressRef = useRef(false);
 
-  const refreshDashboard = async () => {
+  const fetchDashboardData = useCallback(
+    async (signal?: AbortSignal): Promise<DashboardResponse> => {
+      return apiRequest<DashboardResponse>("/employee/dashboard", {
+        signal,
+      });
+    },
+    [],
+  );
+
+  const refreshDashboard = useCallback(async () => {
+    if (refreshInProgressRef.current) {
+      return;
+    }
+
+    refreshInProgressRef.current = true;
     setLoading(true);
     setError(null);
 
@@ -116,37 +148,45 @@ export default function EmployeeDashboardPage() {
         err instanceof Error ? err.message : "Unable to load dashboard data.",
       );
     } finally {
+      refreshInProgressRef.current = false;
       setLoading(false);
     }
-  };
+  }, [fetchDashboardData]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
 
-    fetchDashboardData()
-      .then((response) => {
-        if (!cancelled) {
-          setDashboard(response.dashboard);
-          setError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load dashboard data.",
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
+    // Defer the initial request to avoid synchronous effect state updates.
+    Promise.resolve().then(() => {
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      void fetchDashboardData(controller.signal)
+        .then((response) => {
+          if (!controller.signal.aborted) {
+            setDashboard(response.dashboard);
+            setError(null);
+          }
+        })
+        .catch((err: unknown) => {
+          if (!controller.signal.aborted) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : "Unable to load dashboard data.",
+            );
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setLoading(false);
+          }
+        });
+    });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [fetchDashboardData]);
 
@@ -154,24 +194,22 @@ export default function EmployeeDashboardPage() {
 
   const statCards = [
     {
-      title: "Total Orders",
+      ...statCardConfig[0],
       value: stats?.totalOrders ?? 0,
-      icon: ShoppingBag,
-      iconClass: "bg-blue-100 text-blue-600",
-      description: "All store orders",
     },
     {
-      title: "Pending Orders",
+      ...statCardConfig[1],
       value: stats?.pendingOrders ?? 0,
-      icon: ClipboardList,
-      iconClass: "bg-orange-100 text-orange-600",
-      description: "Orders requiring attention",
     },
   ];
 
   if (loading && !dashboard) {
     return (
-      <div className="flex min-h-[60vh] items-center justify-center">
+      <div
+        className="flex min-h-[60vh] items-center justify-center"
+        role="status"
+        aria-live="polite"
+      >
         <div className="text-center">
           <RefreshCw className="mx-auto h-8 w-8 animate-spin text-orange-600" />
           <p className="mt-3 text-sm text-gray-500">
@@ -185,7 +223,10 @@ export default function EmployeeDashboardPage() {
   if (error && !dashboard) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center px-4">
-        <div className="w-full max-w-md rounded-xl border border-red-200 bg-white p-6 text-center shadow-sm">
+        <div
+          className="w-full max-w-md rounded-xl border border-red-200 bg-white p-6 text-center shadow-sm"
+          role="alert"
+        >
           <AlertTriangle className="mx-auto h-10 w-10 text-red-500" />
           <h2 className="mt-4 text-lg font-semibold text-gray-900">
             Unable to load dashboard
@@ -194,9 +235,10 @@ export default function EmployeeDashboardPage() {
           <button
             type="button"
             onClick={() => void refreshDashboard()}
-            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-orange-700"
+            disabled={loading}
+            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <RefreshCw className="h-4 w-4" />
+            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             Try again
           </button>
         </div>
@@ -220,6 +262,7 @@ export default function EmployeeDashboardPage() {
           type="button"
           onClick={() => void refreshDashboard()}
           disabled={loading}
+          aria-busy={loading}
           className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
@@ -268,7 +311,7 @@ export default function EmployeeDashboardPage() {
                     {card.title}
                   </p>
                   <p className="mt-2 text-2xl font-bold text-gray-900">
-                    {card.value.toLocaleString("en-IN")}
+                    {numberFormatter.format(card.value)}
                   </p>
                 </div>
 
@@ -309,11 +352,21 @@ export default function EmployeeDashboardPage() {
               <table className="w-full min-w-[650px] text-left text-sm">
                 <thead className="bg-gray-50 text-xs uppercase text-gray-500">
                   <tr>
-                    <th className="px-5 py-3 font-medium">Order</th>
-                    <th className="px-5 py-3 font-medium">Customer</th>
-                    <th className="px-5 py-3 font-medium">Date</th>
-                    <th className="px-5 py-3 font-medium">Amount</th>
-                    <th className="px-5 py-3 font-medium">Status</th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Order
+                    </th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Customer
+                    </th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Date
+                    </th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Amount
+                    </th>
+                    <th scope="col" className="px-5 py-3 font-medium">
+                      Status
+                    </th>
                   </tr>
                 </thead>
 
@@ -440,12 +493,16 @@ export default function EmployeeDashboardPage() {
       </div>
 
       {error && dashboard && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+        <div
+          className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3"
+          role="alert"
+        >
           <p className="text-sm text-red-700">{error}</p>
           <button
             type="button"
             onClick={() => void refreshDashboard()}
-            className="shrink-0 text-sm font-medium text-red-700 hover:text-red-800"
+            disabled={loading}
+            className="shrink-0 text-sm font-medium text-red-700 hover:text-red-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
             Retry
           </button>

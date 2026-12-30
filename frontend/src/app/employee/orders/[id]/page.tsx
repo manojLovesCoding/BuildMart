@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -121,26 +121,34 @@ const STATUS_TRANSITIONS: Record<string, string[]> = {
   READY_FOR_PICKUP: ["COLLECTED"],
 };
 
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 const formatCurrency = (value: number | string) => {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(value));
+  const amount = Number(value);
+
+  return Number.isFinite(amount) ? currencyFormatter.format(amount) : "—";
 };
 
 const formatDate = (value: string) => {
-  return new Date(value).toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const date = new Date(value);
+
+  return Number.isNaN(date.getTime()) ? "—" : dateFormatter.format(date);
 };
 
 const formatStatus = (status: string) => {
-  return status.replace(/_/g, " ");
+  return status.replaceAll("_", " ");
 };
 
 const getStatusStyle = (status: string) => {
@@ -253,48 +261,77 @@ export default function EmployeeOrderDetailsPage() {
   const [selectedStatus, setSelectedStatus] = useState("");
   const [error, setError] = useState("");
 
-  const fetchOrderData = useCallback(async (): Promise<OrderResponse> => {
-    return apiRequest<OrderResponse>(`/employee/orders/${orderId}`);
-  }, [orderId]);
+  const requestControllerRef = useRef<AbortController | null>(null);
+  const statusUpdatingRef = useRef(false);
+
+  const fetchOrderData = useCallback(
+    async (signal?: AbortSignal): Promise<OrderResponse> => {
+      return apiRequest<OrderResponse>(`/employee/orders/${orderId}`, {
+        signal,
+      });
+    },
+    [orderId],
+  );
 
   useEffect(() => {
-    let isActive = true;
+    const controller = new AbortController();
 
-    fetchOrderData()
-      .then((response) => {
-        if (isActive) {
-          setOrder(response.order);
-          setSelectedStatus(
-            STATUS_TRANSITIONS[response.order.status]?.[0] ?? "",
-          );
-          setError("");
-        }
-      })
-      .catch((err: unknown) => {
-        if (isActive) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Failed to load order details.",
-          );
-        }
-      })
-      .finally(() => {
-        if (isActive) {
+    requestControllerRef.current?.abort();
+    requestControllerRef.current = controller;
+
+    const loadOrder = async () => {
+      try {
+        const response = await fetchOrderData(controller.signal);
+
+        if (controller.signal.aborted) return;
+
+        setOrder(response.order);
+        setSelectedStatus(STATUS_TRANSITIONS[response.order.status]?.[0] ?? "");
+        setError("");
+      } catch (err) {
+        if (controller.signal.aborted) return;
+
+        setError(
+          err instanceof Error ? err.message : "Failed to load order details.",
+        );
+      } finally {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
-      });
+      }
+    };
+
+    const request = Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadOrder();
+      }
+    });
 
     return () => {
-      isActive = false;
+      controller.abort();
+
+      if (requestControllerRef.current === controller) {
+        requestControllerRef.current = null;
+      }
+
+      void request;
     };
   }, [fetchOrderData]);
 
   const handleRefresh = async () => {
-    try {
-      setRefreshing(true);
+    if (refreshing) return;
 
-      const response = await fetchOrderData();
+    requestControllerRef.current?.abort();
+
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
+
+    setRefreshing(true);
+
+    try {
+      const response = await fetchOrderData(controller.signal);
+
+      if (controller.signal.aborted) return;
 
       setOrder(response.order);
       setSelectedStatus(STATUS_TRANSITIONS[response.order.status]?.[0] ?? "");
@@ -302,15 +339,25 @@ export default function EmployeeOrderDetailsPage() {
 
       toast.success("Order details refreshed.");
     } catch (err) {
+      if (controller.signal.aborted) return;
+
       toast.error(
         err instanceof Error ? err.message : "Failed to refresh order.",
       );
     } finally {
-      setRefreshing(false);
+      if (!controller.signal.aborted) {
+        setRefreshing(false);
+      }
+
+      if (requestControllerRef.current === controller) {
+        requestControllerRef.current = null;
+      }
     }
   };
 
   const handleStatusUpdate = async () => {
+    if (statusUpdatingRef.current) return;
+
     if (!order || !selectedStatus) {
       toast.error("Please select a valid next status.");
       return;
@@ -323,9 +370,10 @@ export default function EmployeeOrderDetailsPage() {
       return;
     }
 
-    try {
-      setUpdatingStatus(true);
+    statusUpdatingRef.current = true;
+    setUpdatingStatus(true);
 
+    try {
       const response = await apiRequest<UpdateStatusResponse>(
         `/employee/orders/${order.id}/status`,
         {
@@ -337,7 +385,7 @@ export default function EmployeeOrderDetailsPage() {
       );
 
       setOrder((current) =>
-        current
+        current && current.id === response.order.id
           ? {
               ...current,
               status: response.order.status,
@@ -354,6 +402,7 @@ export default function EmployeeOrderDetailsPage() {
         err instanceof Error ? err.message : "Failed to update order status.",
       );
     } finally {
+      statusUpdatingRef.current = false;
       setUpdatingStatus(false);
     }
   };
@@ -390,9 +439,10 @@ export default function EmployeeOrderDetailsPage() {
           <button
             type="button"
             onClick={() => void handleRefresh()}
-            className="mt-4 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+            disabled={refreshing}
+            className="mt-4 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Try Again
+            {refreshing ? "Retrying..." : "Try Again"}
           </button>
         </div>
       </div>
@@ -432,6 +482,7 @@ export default function EmployeeOrderDetailsPage() {
           type="button"
           onClick={() => void handleRefresh()}
           disabled={refreshing}
+          aria-busy={refreshing}
           className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />
@@ -508,7 +559,8 @@ export default function EmployeeOrderDetailsPage() {
                 id="nextStatus"
                 value={selectedStatus}
                 onChange={(event) => setSelectedStatus(event.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-3 text-sm text-gray-900 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                disabled={updatingStatus}
+                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-3 text-sm text-gray-900 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {nextStatuses.map((status) => (
                   <option key={status} value={status}>
@@ -646,6 +698,7 @@ export default function EmployeeOrderDetailsPage() {
                             <Link
                               href={`/products/${item.product.slug}`}
                               target="_blank"
+                              rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 hover:text-orange-600"
                             >
                               {item.productName}

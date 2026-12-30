@@ -75,6 +75,12 @@ type CategoriesResponse = {
 
 const ITEMS_PER_PAGE = 10;
 
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
 const formatPrice = (price: string | number) => {
   const amount = Number(price);
 
@@ -82,15 +88,34 @@ const formatPrice = (price: string | number) => {
     return "—";
   }
 
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return currencyFormatter.format(amount);
 };
 
-const formatUnit = (unit: string) => {
-  return unit.replaceAll("_", " ");
+const formatUnit = (unit: string) => unit.replaceAll("_", " ");
+
+const getErrorMessage = (error: unknown, fallback: string) => {
+  return error instanceof Error ? error.message : fallback;
+};
+
+const getStockStatus = (quantity: number, minStock: number) => {
+  if (quantity <= 0) {
+    return {
+      label: "Out of stock",
+      className: "bg-red-50 text-red-700",
+    };
+  }
+
+  if (quantity <= minStock) {
+    return {
+      label: "Low stock",
+      className: "bg-amber-50 text-amber-700",
+    };
+  }
+
+  return {
+    label: "In stock",
+    className: "bg-green-50 text-green-700",
+  };
 };
 
 export default function EmployeeProductsPage() {
@@ -111,7 +136,9 @@ export default function EmployeeProductsPage() {
   });
 
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+
   const [error, setError] = useState("");
   const [categoryError, setCategoryError] = useState("");
 
@@ -121,8 +148,10 @@ export default function EmployeeProductsPage() {
       limit: String(ITEMS_PER_PAGE),
     });
 
-    if (search.trim()) {
-      params.set("search", search.trim());
+    const trimmedSearch = search.trim();
+
+    if (trimmedSearch) {
+      params.set("search", trimmedSearch);
     }
 
     if (categoryId) {
@@ -138,10 +167,12 @@ export default function EmployeeProductsPage() {
     );
   }, [search, categoryId, pricingType, pagination.currentPage]);
 
+  // Fetch products whenever the filters, page, or refresh key changes.
   useEffect(() => {
     let active = true;
 
-    fetchProducts()
+    Promise.resolve()
+      .then(() => fetchProducts())
       .then((response) => {
         if (!active) return;
 
@@ -152,13 +183,12 @@ export default function EmployeeProductsPage() {
       .catch((err: unknown) => {
         if (!active) return;
 
-        setError(
-          err instanceof Error ? err.message : "Unable to load products.",
-        );
+        setError(getErrorMessage(err, "Unable to load products."));
       })
       .finally(() => {
         if (active) {
           setLoading(false);
+          setRefreshing(false);
         }
       });
 
@@ -167,22 +197,25 @@ export default function EmployeeProductsPage() {
     };
   }, [fetchProducts, refreshKey]);
 
+  // Categories are loaded independently so a category failure
+  // does not prevent the product catalogue from being displayed.
   useEffect(() => {
     let active = true;
 
-    apiRequest<CategoriesResponse>("/employee/products/categories")
+    Promise.resolve()
+      .then(() =>
+        apiRequest<CategoriesResponse>("/employee/products/categories"),
+      )
       .then((response) => {
-        if (active) {
-          setCategories(response.categories);
-          setCategoryError("");
-        }
+        if (!active) return;
+
+        setCategories(response.categories);
+        setCategoryError("");
       })
       .catch((err: unknown) => {
-        if (active) {
-          setCategoryError(
-            err instanceof Error ? err.message : "Unable to load categories.",
-          );
-        }
+        if (!active) return;
+
+        setCategoryError(getErrorMessage(err, "Unable to load categories."));
       });
 
     return () => {
@@ -192,6 +225,8 @@ export default function EmployeeProductsPage() {
 
   const resetPage = () => {
     setLoading(true);
+    setError("");
+
     setPagination((current) => ({
       ...current,
       currentPage: 1,
@@ -214,7 +249,13 @@ export default function EmployeeProductsPage() {
   };
 
   const handlePageChange = (page: number) => {
+    if (loading || page < 1 || page > pagination.totalPages) {
+      return;
+    }
+
     setLoading(true);
+    setError("");
+
     setPagination((current) => ({
       ...current,
       currentPage: page,
@@ -222,7 +263,12 @@ export default function EmployeeProductsPage() {
   };
 
   const handleRefresh = () => {
+    if (loading || refreshing) return;
+
     setLoading(true);
+    setRefreshing(true);
+    setError("");
+
     setRefreshKey((current) => current + 1);
   };
 
@@ -236,8 +282,18 @@ export default function EmployeeProductsPage() {
   const hasFilters =
     search.trim() !== "" || categoryId !== "" || pricingType !== "";
 
+  const showingFrom =
+    pagination.totalProducts === 0
+      ? 0
+      : (pagination.currentPage - 1) * pagination.limit + 1;
+
+  const showingTo = Math.min(
+    pagination.currentPage * pagination.limit,
+    pagination.totalProducts,
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" aria-busy={loading}>
       {/* Page heading */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
@@ -250,10 +306,10 @@ export default function EmployeeProductsPage() {
         <button
           type="button"
           onClick={handleRefresh}
-          disabled={loading}
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
+          disabled={loading || refreshing}
+          className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <RefreshCw size={17} className={loading ? "animate-spin" : ""} />
+          <RefreshCw size={17} className={refreshing ? "animate-spin" : ""} />
           Refresh
         </button>
       </div>
@@ -322,6 +378,7 @@ export default function EmployeeProductsPage() {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search name, SKU or brand..."
+              aria-label="Search products by name, SKU or brand"
               className="w-full rounded-xl border border-stone-300 py-2.5 pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -329,6 +386,7 @@ export default function EmployeeProductsPage() {
           <select
             value={categoryId}
             onChange={(event) => handleCategoryChange(event.target.value)}
+            aria-label="Filter products by category"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="">All Categories</option>
@@ -342,6 +400,7 @@ export default function EmployeeProductsPage() {
           <select
             value={pricingType}
             onChange={(event) => handlePricingTypeChange(event.target.value)}
+            aria-label="Filter products by pricing type"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             <option value="">All Pricing Types</option>
@@ -351,7 +410,7 @@ export default function EmployeeProductsPage() {
         </div>
 
         {categoryError && (
-          <p className="mt-3 text-sm text-amber-700">
+          <p className="mt-3 text-sm text-amber-700" role="status">
             Category filter unavailable: {categoryError}
           </p>
         )}
@@ -375,13 +434,17 @@ export default function EmployeeProductsPage() {
         </div>
 
         {error && (
-          <div className="m-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <div
+            className="m-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+            role="alert"
+          >
             <p className="font-semibold">Unable to load products</p>
             <p className="mt-1">{error}</p>
             <button
               type="button"
               onClick={handleRefresh}
-              className="mt-3 font-semibold underline"
+              disabled={loading}
+              className="mt-3 font-semibold underline disabled:opacity-50"
             >
               Try again
             </button>
@@ -389,13 +452,18 @@ export default function EmployeeProductsPage() {
         )}
 
         {!error && loading && (
-          <div className="space-y-4 p-6">
+          <div
+            className="space-y-4 p-6"
+            aria-label="Loading products"
+            role="status"
+          >
             {[1, 2, 3, 4].map((item) => (
               <div
                 key={item}
                 className="h-14 animate-pulse rounded-xl bg-stone-100"
               />
             ))}
+            <span className="sr-only">Loading products...</span>
           </div>
         )}
 
@@ -433,12 +501,25 @@ export default function EmployeeProductsPage() {
               <table className="w-full min-w-[900px] text-left">
                 <thead className="bg-stone-50 text-xs uppercase tracking-wider text-stone-500">
                   <tr>
-                    <th className="px-5 py-4 font-semibold">Product</th>
-                    <th className="px-5 py-4 font-semibold">Category</th>
-                    <th className="px-5 py-4 font-semibold">Pricing</th>
-                    <th className="px-5 py-4 font-semibold">Stock</th>
-                    <th className="px-5 py-4 font-semibold">Status</th>
-                    <th className="px-5 py-4 text-right font-semibold">
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Product
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Category
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Pricing
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Stock
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Status
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-5 py-4 text-right font-semibold"
+                    >
                       Details
                     </th>
                   </tr>
@@ -448,20 +529,10 @@ export default function EmployeeProductsPage() {
                   {products.map((product) => {
                     const quantity = product.inventory?.quantity ?? 0;
                     const minStock = product.inventory?.minStock ?? 0;
-
-                    const stockStatus =
-                      quantity <= 0
-                        ? "Out of stock"
-                        : quantity <= minStock
-                          ? "Low stock"
-                          : "In stock";
-
-                    const stockClass =
-                      quantity <= 0
-                        ? "bg-red-50 text-red-700"
-                        : quantity <= minStock
-                          ? "bg-amber-50 text-amber-700"
-                          : "bg-green-50 text-green-700";
+                    const stockStatus = getStockStatus(quantity, minStock);
+                    const primaryImage = product.images.find(
+                      (image) => image.isPrimary,
+                    );
 
                     return (
                       <tr
@@ -471,20 +542,12 @@ export default function EmployeeProductsPage() {
                         <td className="px-5 py-4">
                           <div className="flex items-center gap-3">
                             <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-orange-50 text-orange-600">
-                              {product.images.find((image) => image.isPrimary)
-                                ?.imageUrl ? (
+                              {primaryImage?.imageUrl ? (
                                 // eslint-disable-next-line @next/next/no-img-element
                                 <img
-                                  src={
-                                    product.images.find(
-                                      (image) => image.isPrimary,
-                                    )?.imageUrl
-                                  }
-                                  alt={
-                                    product.images.find(
-                                      (image) => image.isPrimary,
-                                    )?.altText || product.name
-                                  }
+                                  src={primaryImage.imageUrl}
+                                  alt={primaryImage.altText || product.name}
+                                  loading="lazy"
                                   className="h-full w-full object-cover"
                                 />
                               ) : (
@@ -536,9 +599,9 @@ export default function EmployeeProductsPage() {
                             </span>
                           </p>
                           <span
-                            className={`mt-1 inline-flex rounded-full px-2 py-1 text-[11px] font-semibold ${stockClass}`}
+                            className={`mt-1 inline-flex rounded-full px-2 py-1 text-[11px] font-semibold ${stockStatus.className}`}
                           >
-                            {stockStatus}
+                            {stockStatus.label}
                           </span>
                         </td>
 
@@ -569,12 +632,8 @@ export default function EmployeeProductsPage() {
             {/* Pagination */}
             <div className="flex flex-col justify-between gap-3 border-t border-stone-200 px-5 py-4 sm:flex-row sm:items-center">
               <p className="text-sm text-stone-500">
-                Showing {(pagination.currentPage - 1) * pagination.limit + 1} to{" "}
-                {Math.min(
-                  pagination.currentPage * pagination.limit,
-                  pagination.totalProducts,
-                )}{" "}
-                of {pagination.totalProducts} products
+                Showing {showingFrom} to {showingTo} of{" "}
+                {pagination.totalProducts} products
               </p>
 
               <div className="flex items-center gap-2">

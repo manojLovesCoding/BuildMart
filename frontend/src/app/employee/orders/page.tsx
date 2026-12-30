@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Search,
@@ -69,20 +69,30 @@ const STATUS_OPTIONS = [
   "CANCELLED",
 ];
 
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const numberFormatter = new Intl.NumberFormat("en-IN");
+
 function formatCurrency(amount: number | string) {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number(amount));
+  const value = Number(amount);
+
+  return Number.isFinite(value) ? currencyFormatter.format(value) : "—";
 }
 
-function formatDate(date: string) {
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(date));
+function formatDate(value: string) {
+  const date = new Date(value);
+
+  return Number.isNaN(date.getTime()) ? "—" : dateFormatter.format(date);
 }
 
 function formatStatus(status: string) {
@@ -145,67 +155,82 @@ export default function EmployeeOrdersPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
-  const fetchOrdersData = useCallback(async (): Promise<OrdersResponse> => {
-    const params = new URLSearchParams({
-      page: String(page),
-      limit: "10",
-    });
+  const refreshInProgressRef = useRef(false);
 
-    if (search.trim()) {
-      params.set("search", search.trim());
-    }
-
-    if (status !== "ALL") {
-      params.set("status", status);
-    }
-
-    return apiRequest<OrdersResponse>(`/employee/orders?${params.toString()}`);
-  }, [page, search, status]);
-
-  const refreshOrders = async () => {
-    setLoading(true);
-    setError(null);
-
-    try {
-      const response = await fetchOrdersData();
-      setOrders(response.orders);
-      setPagination(response.pagination);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load orders.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    let isActive = true;
-
-    fetchOrdersData()
-      .then((response) => {
-        if (isActive) {
-          setOrders(response.orders);
-          setPagination(response.pagination);
-          setError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (isActive) {
-          setError(
-            err instanceof Error ? err.message : "Unable to load orders.",
-          );
-        }
-      })
-      .finally(() => {
-        if (isActive) {
-          setLoading(false);
-        }
+  const fetchOrdersData = useCallback(
+    async (signal?: AbortSignal): Promise<OrdersResponse> => {
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: "10",
       });
 
-    return () => {
-      isActive = false;
+      const normalizedSearch = search.trim();
+
+      if (normalizedSearch) {
+        params.set("search", normalizedSearch);
+      }
+
+      if (status !== "ALL") {
+        params.set("status", status);
+      }
+
+      return apiRequest<OrdersResponse>(
+        `/employee/orders?${params.toString()}`,
+        { signal },
+      );
+    },
+    [page, search, status],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    const loadOrders = async () => {
+      try {
+        const response = await fetchOrdersData(controller.signal);
+
+        if (controller.signal.aborted) return;
+
+        setOrders(response.orders);
+        setPagination(response.pagination);
+        setError(null);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+
+        setError(err instanceof Error ? err.message : "Unable to load orders.");
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      }
     };
-  }, [fetchOrdersData]);
+
+    const request = Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadOrders();
+      }
+    });
+
+    return () => {
+      controller.abort();
+      void request;
+    };
+  }, [fetchOrdersData, refreshKey]);
+
+  const handleRefresh = () => {
+    if (refreshInProgressRef.current) return;
+
+    refreshInProgressRef.current = true;
+    setError(null);
+    setLoading(true);
+    setRefreshKey((current) => current + 1);
+
+    Promise.resolve().then(() => {
+      refreshInProgressRef.current = false;
+    });
+  };
 
   const handleSearchChange = (value: string) => {
     setLoading(true);
@@ -222,6 +247,10 @@ export default function EmployeeOrdersPage() {
   };
 
   const handlePageChange = (newPage: number) => {
+    if (loading || newPage < 1 || newPage === page) return;
+
+    if (pagination && newPage > pagination.totalPages) return;
+
     setLoading(true);
     setError(null);
     setPage(newPage);
@@ -249,8 +278,9 @@ export default function EmployeeOrdersPage() {
 
         <button
           type="button"
-          onClick={() => void refreshOrders()}
+          onClick={handleRefresh}
           disabled={loading}
+          aria-busy={loading}
           className="inline-flex items-center justify-center gap-2 rounded-lg border border-stone-200 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
@@ -262,7 +292,7 @@ export default function EmployeeOrdersPage() {
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-sm text-stone-500">Total matching orders</p>
           <p className="mt-2 text-2xl font-bold text-stone-900">
-            {pagination?.totalOrders.toLocaleString("en-IN") ?? "—"}
+            {pagination ? numberFormatter.format(pagination.totalOrders) : "—"}
           </p>
         </div>
 
@@ -299,7 +329,7 @@ export default function EmployeeOrdersPage() {
 
               <input
                 id="order-search"
-                type="text"
+                type="search"
                 value={search}
                 onChange={(event) => handleSearchChange(event.target.value)}
                 placeholder="Order number, customer, phone or product..."
@@ -353,8 +383,9 @@ export default function EmployeeOrdersPage() {
 
           <button
             type="button"
-            onClick={() => void refreshOrders()}
-            className="mt-3 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
+            onClick={handleRefresh}
+            disabled={loading}
+            className="mt-3 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50"
           >
             Try again
           </button>

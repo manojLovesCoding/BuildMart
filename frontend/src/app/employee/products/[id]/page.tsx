@@ -10,6 +10,7 @@ import {
   Loader2,
   Package,
   Tag,
+  RefreshCw,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 
@@ -65,6 +66,13 @@ type ProductResponse = {
   product: ProductDetails;
 };
 
+type ProductRequestState = {
+  productId: string;
+  product: ProductDetails | null;
+  loading: boolean;
+  error: string;
+};
+
 const UNIT_LABELS: Record<MeasurementUnit, string> = {
   SQ_FT: "Square Feet",
   SHEET: "Sheet",
@@ -76,6 +84,16 @@ const UNIT_LABELS: Record<MeasurementUnit, string> = {
   METER: "Meter",
 };
 
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+const quantityFormatter = new Intl.NumberFormat("en-IN", {
+  maximumFractionDigits: 2,
+});
+
 function formatPrice(value: string | number): string {
   const amount = Number(value);
 
@@ -83,11 +101,7 @@ function formatPrice(value: string | number): string {
     return "—";
   }
 
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return currencyFormatter.format(amount);
 }
 
 function formatQuantity(value: string | number): string {
@@ -97,9 +111,17 @@ function formatQuantity(value: string | number): string {
     return "0";
   }
 
-  return new Intl.NumberFormat("en-IN", {
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return quantityFormatter.format(amount);
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error
+    ? error.message
+    : "Unable to load product details.";
+}
+
+function getUnitLabel(unit: MeasurementUnit): string {
+  return UNIT_LABELS[unit] ?? unit;
 }
 
 function DetailItem({ label, value }: { label: string; value: string }) {
@@ -117,52 +139,82 @@ export default function EmployeeProductDetailsPage() {
   const params = useParams<{ id: string }>();
   const productId = params.id;
 
-  const [product, setProduct] = useState<ProductDetails | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [request, setRequest] = useState<ProductRequestState>({
+    productId,
+    product: null,
+    loading: true,
+    error: "",
+  });
+
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let active = true;
 
-    async function loadProduct() {
-      setLoading(true);
-      setError("");
-
+    const loadProduct = async () => {
       try {
         const response = await apiRequest<ProductResponse>(
           `/employee/products/${encodeURIComponent(productId)}`,
         );
 
-        if (active) {
-          setProduct(response.product);
-        }
-      } catch (err) {
-        if (active) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load product details.",
-          );
-        }
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
+        if (!active) return;
+
+        setRequest({
+          productId,
+          product: response.product,
+          loading: false,
+          error: "",
+        });
+      } catch (err: unknown) {
+        if (!active) return;
+
+        setRequest({
+          productId,
+          product: null,
+          loading: false,
+          error: getErrorMessage(err),
+        });
       }
-    }
+    };
 
     if (productId) {
-      void loadProduct();
+      Promise.resolve().then(() => {
+        if (!active) return;
+
+        setRequest({
+          productId,
+          product: null,
+          loading: true,
+          error: "",
+        });
+
+        void loadProduct();
+      });
     }
 
     return () => {
       active = false;
     };
-  }, [productId]);
+  }, [productId, retryKey]);
+
+  // Prevent showing the previous product while a new ID is loading.
+  const loading = request.productId !== productId || request.loading;
+
+  const product = request.productId === productId ? request.product : null;
+
+  const error = request.productId === productId ? request.error : "";
+
+  const handleRetry = () => {
+    setRetryKey((current) => current + 1);
+  };
 
   if (loading) {
     return (
-      <div className="flex min-h-[400px] items-center justify-center">
+      <div
+        className="flex min-h-[400px] items-center justify-center"
+        role="status"
+        aria-live="polite"
+      >
         <Loader2 className="h-8 w-8 animate-spin text-orange-600" />
         <span className="ml-3 text-sm text-stone-600">
           Loading product details...
@@ -186,7 +238,18 @@ export default function EmployeeProductDetailsPage() {
           role="alert"
           className="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700"
         >
-          {error || "Product not found."}
+          <p className="font-semibold">{error || "Product not found."}</p>
+
+          {error && (
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="mt-4 inline-flex items-center gap-2 font-semibold underline"
+            >
+              <RefreshCw className="h-4 w-4" />
+              Try again
+            </button>
+          )}
         </div>
       </div>
     );
@@ -194,14 +257,23 @@ export default function EmployeeProductDetailsPage() {
 
   const stockQuantity = Number(product.inventory?.quantity ?? 0);
   const minimumStock = Number(product.inventory?.minStock ?? 0);
-  const isLowStock =
-    Number.isFinite(stockQuantity) &&
-    Number.isFinite(minimumStock) &&
-    stockQuantity <= minimumStock;
 
-  const sortedImages = [...(product.images ?? [])].sort(
-    (a, b) => Number(b.isPrimary) - Number(a.isPrimary),
-  );
+  const validStock =
+    Number.isFinite(stockQuantity) && Number.isFinite(minimumStock);
+
+  const isLowStock = validStock ? stockQuantity <= minimumStock : false;
+
+  const primaryImage = product.images?.find((image) => image.isPrimary);
+
+  const mainImage = primaryImage ?? product.images?.[0];
+  const additionalImages = mainImage
+    ? product.images.filter((image) => image.id !== mainImage.id)
+    : [];
+
+  const unitLabel = getUnitLabel(product.unit);
+
+  const pricingLabel =
+    product.pricingType === "AREA" ? "Area Based" : "Fixed Price";
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 pb-10">
@@ -224,35 +296,43 @@ export default function EmployeeProductDetailsPage() {
             </p>
           </div>
 
-          <span className="inline-flex w-fit items-center rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-700">
-            Active Product
+          <span
+            className={`inline-flex w-fit items-center rounded-full px-3 py-1 text-xs font-semibold ${
+              product.isActive
+                ? "bg-green-100 text-green-700"
+                : "bg-stone-100 text-stone-600"
+            }`}
+          >
+            {product.isActive ? "Active Product" : "Inactive Product"}
           </span>
         </div>
       </div>
 
+      {/* Main product overview */}
       <section className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
         <div className="grid gap-0 md:grid-cols-2">
+          {/* Product images */}
           <div className="bg-stone-50 p-5 sm:p-6">
-            {sortedImages.length > 0 ? (
+            {mainImage ? (
               <div className="space-y-3">
                 <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden rounded-xl border border-stone-200 bg-white">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={sortedImages[0].imageUrl}
-                    alt={sortedImages[0].altText || product.name}
+                    src={mainImage.imageUrl}
+                    alt={mainImage.altText || product.name}
                     className="h-full w-full object-contain"
                   />
 
-                  {sortedImages[0].isPrimary && (
+                  {mainImage.isPrimary && (
                     <span className="absolute left-3 top-3 rounded-full bg-orange-600 px-3 py-1 text-xs font-semibold text-white">
                       Primary Image
                     </span>
                   )}
                 </div>
 
-                {sortedImages.length > 1 && (
+                {additionalImages.length > 0 && (
                   <div className="grid grid-cols-4 gap-2">
-                    {sortedImages.slice(1).map((image) => (
+                    {additionalImages.map((image) => (
                       <div
                         key={image.id}
                         className="flex aspect-square items-center justify-center overflow-hidden rounded-lg border border-stone-200 bg-white"
@@ -261,6 +341,7 @@ export default function EmployeeProductDetailsPage() {
                         <img
                           src={image.imageUrl}
                           alt={image.altText || product.name}
+                          loading="lazy"
                           className="h-full w-full object-contain"
                         />
                       </div>
@@ -278,6 +359,7 @@ export default function EmployeeProductDetailsPage() {
             )}
           </div>
 
+          {/* Price and stock */}
           <div className="space-y-5 p-5 sm:p-6">
             <div>
               <p className="text-xs font-medium uppercase tracking-wide text-stone-400">
@@ -286,9 +368,7 @@ export default function EmployeeProductDetailsPage() {
               <p className="mt-2 text-3xl font-bold text-orange-600">
                 {formatPrice(product.price)}
               </p>
-              <p className="mt-1 text-sm text-stone-500">
-                Per {UNIT_LABELS[product.unit] ?? product.unit}
-              </p>
+              <p className="mt-1 text-sm text-stone-500">Per {unitLabel}</p>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -297,16 +377,8 @@ export default function EmployeeProductDetailsPage() {
                 label="Brand"
                 value={product.brand || "Not specified"}
               />
-              <DetailItem
-                label="Pricing Type"
-                value={
-                  product.pricingType === "AREA" ? "Area Based" : "Fixed Price"
-                }
-              />
-              <DetailItem
-                label="Measurement Unit"
-                value={UNIT_LABELS[product.unit] ?? product.unit}
-              />
+              <DetailItem label="Pricing Type" value={pricingLabel} />
+              <DetailItem label="Measurement Unit" value={unitLabel} />
               <DetailItem
                 label="Category"
                 value={product.category?.name || "—"}
@@ -321,6 +393,7 @@ export default function EmployeeProductDetailsPage() {
               />
             </div>
 
+            {/* Inventory status */}
             <div
               className={`rounded-xl border p-4 ${
                 isLowStock
@@ -357,18 +430,25 @@ export default function EmployeeProductDetailsPage() {
 
               <p
                 className={`mt-3 text-xs font-semibold ${
-                  isLowStock ? "text-amber-700" : "text-green-700"
+                  !validStock
+                    ? "text-stone-600"
+                    : isLowStock
+                      ? "text-amber-700"
+                      : "text-green-700"
                 }`}
               >
-                {isLowStock
-                  ? "Low stock — attention required"
-                  : "Stock level is healthy"}
+                {!validStock
+                  ? "Inventory values unavailable"
+                  : isLowStock
+                    ? "Low stock — attention required"
+                    : "Stock level is healthy"}
               </p>
             </div>
           </div>
         </div>
       </section>
 
+      {/* Product information */}
       <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
         <div className="mb-5 flex items-center gap-3">
           <div className="rounded-xl bg-orange-100 p-2 text-orange-600">
@@ -390,12 +470,7 @@ export default function EmployeeProductDetailsPage() {
           <DetailItem label="Slug" value={product.slug} />
           <DetailItem label="Category" value={product.category?.name || "—"} />
           <DetailItem label="Brand" value={product.brand || "Not specified"} />
-          <DetailItem
-            label="Pricing Type"
-            value={
-              product.pricingType === "AREA" ? "Area Based" : "Fixed Price"
-            }
-          />
+          <DetailItem label="Pricing Type" value={pricingLabel} />
         </div>
 
         <div className="mt-4 rounded-xl bg-stone-50 p-4">
@@ -406,10 +481,11 @@ export default function EmployeeProductDetailsPage() {
         </div>
       </section>
 
+      {/* Pricing and stock summary */}
       <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
         <div className="mb-4 flex items-center gap-3">
           <div className="rounded-xl bg-orange-100 p-2 text-orange-600">
-            <Tag className="h-5 w-5 text-orange-600" />
+            <Tag className="h-5 w-5" />
           </div>
           <div>
             <h2 className="font-semibold text-stone-900">
@@ -424,16 +500,8 @@ export default function EmployeeProductDetailsPage() {
             label="Selling Price"
             value={formatPrice(product.price)}
           />
-          <DetailItem
-            label="Measurement Unit"
-            value={UNIT_LABELS[product.unit] ?? product.unit}
-          />
-          <DetailItem
-            label="Pricing Method"
-            value={
-              product.pricingType === "AREA" ? "Area Based" : "Fixed Price"
-            }
-          />
+          <DetailItem label="Measurement Unit" value={unitLabel} />
+          <DetailItem label="Pricing Method" value={pricingLabel} />
           <DetailItem
             label="Available Quantity"
             value={formatQuantity(stockQuantity)}

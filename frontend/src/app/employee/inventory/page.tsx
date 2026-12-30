@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Search,
   RefreshCw,
@@ -90,6 +90,7 @@ type MovementsResponse = {
 };
 
 const ITEMS_PER_PAGE = 10;
+const MOVEMENTS_PER_PAGE = 10;
 
 const STOCK_STATUSES = [
   { value: "ALL", label: "All Stock" },
@@ -105,6 +106,25 @@ const SORT_OPTIONS = [
   { value: "QUANTITY_DESC", label: "Quantity: High to Low" },
 ];
 
+const quantityFormatter = new Intl.NumberFormat("en-IN", {
+  maximumFractionDigits: 3,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+const createEmptyPagination = (): Pagination => ({
+  page: 1,
+  limit: MOVEMENTS_PER_PAGE,
+  total: 0,
+  totalPages: 1,
+});
+
 const formatQuantity = (value: NumericValue) => {
   const amount = Number(value);
 
@@ -112,9 +132,7 @@ const formatQuantity = (value: NumericValue) => {
     return "—";
   }
 
-  return new Intl.NumberFormat("en-IN", {
-    maximumFractionDigits: 3,
-  }).format(amount);
+  return quantityFormatter.format(amount);
 };
 
 const formatUnit = (unit: string) => unit.replaceAll("_", " ");
@@ -126,13 +144,7 @@ const formatDate = (value: string) => {
     return "—";
   }
 
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+  return dateFormatter.format(date);
 };
 
 const getStockStatus = (item: InventoryItem) => {
@@ -200,18 +212,18 @@ export default function EmployeeInventoryPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [movementsLoading, setMovementsLoading] = useState(false);
   const [movements, setMovements] = useState<StockMovement[]>([]);
-  const [movementPagination, setMovementPagination] = useState<Pagination>({
-    page: 1,
-    limit: 10,
-    total: 0,
-    totalPages: 1,
-  });
+  const [movementPagination, setMovementPagination] = useState<Pagination>(
+    createEmptyPagination,
+  );
 
-  // Load inventory list.
-  useEffect(() => {
-    let active = true;
+  const historyRequestRef = useRef<AbortController | null>(null);
+  const inventoryRequestRef = useRef<AbortController | null>(null);
+  const summaryRequestRef = useRef<AbortController | null>(null);
 
-    const loadInventory = async () => {
+  const historyRequestIdRef = useRef(0);
+
+  const fetchInventory = useCallback(
+    async (signal?: AbortSignal) => {
       setLoading(true);
       setError("");
 
@@ -229,69 +241,93 @@ export default function EmployeeInventoryPage() {
 
         const response = await apiRequest<InventoryListResponse>(
           `/employee/inventory?${params.toString()}`,
+          { signal },
         );
 
-        if (!active) return;
+        if (signal?.aborted) return;
 
         setInventory(response.inventory);
         setPagination(response.pagination);
       } catch (err) {
-        if (!active) return;
+        if (signal?.aborted) return;
 
         setError(
           err instanceof Error ? err.message : "Unable to load inventory.",
         );
       } finally {
-        if (active) {
+        if (!signal?.aborted) {
           setLoading(false);
         }
       }
-    };
+    },
+    [pagination.page, search, sort, stockStatus],
+  );
 
-    void loadInventory();
+  const fetchSummary = useCallback(async (signal?: AbortSignal) => {
+    setSummaryLoading(true);
+    setSummaryError("");
+
+    try {
+      const response = await apiRequest<SummaryResponse>(
+        "/employee/inventory/summary",
+        { signal },
+      );
+
+      if (signal?.aborted) return;
+
+      setSummary(response.summary);
+    } catch (err) {
+      if (signal?.aborted) return;
+
+      setSummaryError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load inventory summary.",
+      );
+    } finally {
+      if (!signal?.aborted) {
+        setSummaryLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    inventoryRequestRef.current = controller;
+
+    Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchInventory(controller.signal);
+      }
+    });
 
     return () => {
-      active = false;
-    };
-  }, [search, stockStatus, sort, pagination.page, refreshKey]);
+      controller.abort();
 
-  // Load inventory summary.
-  useEffect(() => {
-    let active = true;
-
-    const loadSummary = async () => {
-      setSummaryLoading(true);
-      setSummaryError("");
-
-      try {
-        const response = await apiRequest<SummaryResponse>(
-          "/employee/inventory/summary",
-        );
-
-        if (active) {
-          setSummary(response.summary);
-        }
-      } catch (err) {
-        if (active) {
-          setSummaryError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load inventory summary.",
-          );
-        }
-      } finally {
-        if (active) {
-          setSummaryLoading(false);
-        }
+      if (inventoryRequestRef.current === controller) {
+        inventoryRequestRef.current = null;
       }
     };
+  }, [fetchInventory, refreshKey]);
 
-    void loadSummary();
+  useEffect(() => {
+    const controller = new AbortController();
+    summaryRequestRef.current = controller;
+
+    Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void fetchSummary(controller.signal);
+      }
+    });
 
     return () => {
-      active = false;
+      controller.abort();
+
+      if (summaryRequestRef.current === controller) {
+        summaryRequestRef.current = null;
+      }
     };
-  }, [refreshKey]);
+  }, [fetchSummary, refreshKey]);
 
   const handleRefresh = () => {
     setRefreshKey((current) => current + 1);
@@ -323,73 +359,143 @@ export default function EmployeeInventoryPage() {
     search.trim() !== "" || stockStatus !== "ALL" || sort !== "NAME_ASC";
 
   const handleOpenHistory = async (item: InventoryItem) => {
+    historyRequestRef.current?.abort();
+
+    const controller = new AbortController();
+    historyRequestRef.current = controller;
+
+    const requestId = ++historyRequestIdRef.current;
+
     setSelectedItem(item);
     setHistoryOpen(true);
     setMovements([]);
-    setMovementPagination({
-      page: 1,
-      limit: 10,
-      total: 0,
-      totalPages: 1,
-    });
+    setMovementPagination(createEmptyPagination());
     setDetailLoading(true);
     setMovementsLoading(true);
     setHistoryError("");
 
+    const productId = encodeURIComponent(item.productId);
+
     try {
       const [detailResponse, movementsResponse] = await Promise.all([
         apiRequest<InventoryDetailResponse>(
-          `/employee/inventory/${encodeURIComponent(item.productId)}`,
+          `/employee/inventory/${productId}`,
+          { signal: controller.signal },
         ),
         apiRequest<MovementsResponse>(
-          `/employee/inventory/${encodeURIComponent(item.productId)}/movements?page=1&limit=10`,
+          `/employee/inventory/${productId}/movements?page=1&limit=${MOVEMENTS_PER_PAGE}`,
+          { signal: controller.signal },
         ),
       ]);
+
+      if (
+        controller.signal.aborted ||
+        requestId !== historyRequestIdRef.current
+      ) {
+        return;
+      }
 
       setSelectedItem(detailResponse.inventory);
       setMovements(movementsResponse.movements);
       setMovementPagination(movementsResponse.pagination);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        requestId !== historyRequestIdRef.current
+      ) {
+        return;
+      }
+
       setHistoryError(
         err instanceof Error
           ? err.message
           : "Unable to load inventory history.",
       );
     } finally {
-      setDetailLoading(false);
-      setMovementsLoading(false);
+      if (
+        !controller.signal.aborted &&
+        requestId === historyRequestIdRef.current
+      ) {
+        setDetailLoading(false);
+        setMovementsLoading(false);
+      }
     }
   };
 
   const handleMovementPageChange = async (page: number) => {
-    if (!selectedItem) return;
+    if (
+      !selectedItem ||
+      movementsLoading ||
+      page < 1 ||
+      page > movementPagination.totalPages
+    ) {
+      return;
+    }
+
+    historyRequestRef.current?.abort();
+
+    const controller = new AbortController();
+    historyRequestRef.current = controller;
+
+    const requestId = ++historyRequestIdRef.current;
+    const productId = encodeURIComponent(selectedItem.productId);
 
     setMovementsLoading(true);
     setHistoryError("");
 
     try {
       const response = await apiRequest<MovementsResponse>(
-        `/employee/inventory/${encodeURIComponent(selectedItem.productId)}/movements?page=${page}&limit=10`,
+        `/employee/inventory/${productId}/movements?page=${page}&limit=${MOVEMENTS_PER_PAGE}`,
+        { signal: controller.signal },
       );
+
+      if (
+        controller.signal.aborted ||
+        requestId !== historyRequestIdRef.current
+      ) {
+        return;
+      }
 
       setMovements(response.movements);
       setMovementPagination(response.pagination);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        requestId !== historyRequestIdRef.current
+      ) {
+        return;
+      }
+
       setHistoryError(
         err instanceof Error ? err.message : "Unable to load stock movements.",
       );
     } finally {
-      setMovementsLoading(false);
+      if (
+        !controller.signal.aborted &&
+        requestId === historyRequestIdRef.current
+      ) {
+        setMovementsLoading(false);
+      }
     }
   };
 
   const closeHistory = () => {
+    historyRequestRef.current?.abort();
+    historyRequestRef.current = null;
+    historyRequestIdRef.current += 1;
+
     setHistoryOpen(false);
     setSelectedItem(null);
     setHistoryError("");
+    setDetailLoading(false);
+    setMovementsLoading(false);
   };
 
   const handlePageChange = (page: number) => {
+    if (page < 1 || page > pagination.totalPages || loading) {
+      return;
+    }
+
     setPagination((current) => ({
       ...current,
       page,
@@ -413,6 +519,7 @@ export default function EmployeeInventoryPage() {
           type="button"
           onClick={handleRefresh}
           disabled={loading || summaryLoading}
+          aria-label="Refresh inventory"
           className="inline-flex items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 disabled:opacity-50"
         >
           <RefreshCw
@@ -497,8 +604,18 @@ export default function EmployeeInventoryPage() {
       </div>
 
       {summaryError && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-          Unable to load inventory summary: {summaryError}
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800"
+        >
+          <p>Unable to load inventory summary: {summaryError}</p>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            className="mt-2 font-semibold underline"
+          >
+            Try again
+          </button>
         </div>
       )}
 
@@ -575,6 +692,7 @@ export default function EmployeeInventoryPage() {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Search product name or SKU..."
+              aria-label="Search product name or SKU"
               className="w-full rounded-xl border border-stone-300 py-2.5 pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
             />
           </div>
@@ -582,6 +700,7 @@ export default function EmployeeInventoryPage() {
           <select
             value={stockStatus}
             onChange={(event) => handleStatusChange(event.target.value)}
+            aria-label="Filter by stock status"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             {STOCK_STATUSES.map((option) => (
@@ -594,6 +713,7 @@ export default function EmployeeInventoryPage() {
           <select
             value={sort}
             onChange={(event) => handleSortChange(event.target.value)}
+            aria-label="Sort inventory"
             className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-700 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
           >
             {SORT_OPTIONS.map((option) => (
@@ -622,7 +742,10 @@ export default function EmployeeInventoryPage() {
         </div>
 
         {error && (
-          <div className="m-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <div
+            role="alert"
+            className="m-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+          >
             <p className="font-semibold">Unable to load inventory</p>
             <p className="mt-1">{error}</p>
             <button
@@ -636,7 +759,11 @@ export default function EmployeeInventoryPage() {
         )}
 
         {!error && loading && (
-          <div className="space-y-4 p-6">
+          <div
+            className="space-y-4 p-6"
+            role="status"
+            aria-label="Loading inventory"
+          >
             {[1, 2, 3, 4].map((item) => (
               <div
                 key={item}
@@ -677,12 +804,25 @@ export default function EmployeeInventoryPage() {
               <table className="w-full min-w-[950px] text-left">
                 <thead className="bg-stone-50 text-xs uppercase tracking-wider text-stone-500">
                   <tr>
-                    <th className="px-5 py-4 font-semibold">Product</th>
-                    <th className="px-5 py-4 font-semibold">Category</th>
-                    <th className="px-5 py-4 font-semibold">Available Stock</th>
-                    <th className="px-5 py-4 font-semibold">Minimum Stock</th>
-                    <th className="px-5 py-4 font-semibold">Stock Status</th>
-                    <th className="px-5 py-4 text-right font-semibold">
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Product
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Category
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Available Stock
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Minimum Stock
+                    </th>
+                    <th scope="col" className="px-5 py-4 font-semibold">
+                      Stock Status
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-5 py-4 text-right font-semibold"
+                    >
                       History
                     </th>
                   </tr>
@@ -819,10 +959,18 @@ export default function EmployeeInventoryPage() {
             }
           }}
         >
-          <div className="my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="employee-inventory-history-title"
+            className="my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
+          >
             <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-stone-200 bg-white px-5 py-4 sm:px-6">
               <div>
-                <h3 className="text-lg font-bold text-stone-900">
+                <h3
+                  id="employee-inventory-history-title"
+                  className="text-lg font-bold text-stone-900"
+                >
                   Stock Movement History
                 </h3>
                 <p className="mt-1 text-sm text-stone-500">
@@ -869,11 +1017,22 @@ export default function EmployeeInventoryPage() {
                   className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
                 >
                   {historyError}
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenHistory(selectedItem)}
+                    className="ml-2 font-semibold underline"
+                  >
+                    Retry
+                  </button>
                 </div>
               )}
 
               {detailLoading && (
-                <div className="h-10 animate-pulse rounded-xl bg-stone-100" />
+                <div
+                  className="h-10 animate-pulse rounded-xl bg-stone-100"
+                  role="status"
+                  aria-label="Loading inventory details"
+                />
               )}
 
               <div className="flex items-center justify-between">
@@ -886,7 +1045,11 @@ export default function EmployeeInventoryPage() {
               </div>
 
               {movementsLoading && (
-                <div className="space-y-3">
+                <div
+                  className="space-y-3"
+                  role="status"
+                  aria-label="Loading stock movements"
+                >
                   {[1, 2, 3].map((item) => (
                     <div
                       key={item}
@@ -980,6 +1143,7 @@ export default function EmployeeInventoryPage() {
                     Page {movementPagination.page} of{" "}
                     {movementPagination.totalPages}
                   </p>
+
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -988,12 +1152,15 @@ export default function EmployeeInventoryPage() {
                           movementPagination.page - 1,
                         )
                       }
-                      disabled={movementPagination.page <= 1}
+                      disabled={
+                        movementPagination.page <= 1 || movementsLoading
+                      }
                       className="rounded-lg border border-stone-300 p-2 text-stone-600 hover:bg-stone-50 disabled:opacity-40"
                       aria-label="Previous movement page"
                     >
                       <ChevronLeft size={17} />
                     </button>
+
                     <button
                       type="button"
                       onClick={() =>
@@ -1002,7 +1169,8 @@ export default function EmployeeInventoryPage() {
                         )
                       }
                       disabled={
-                        movementPagination.page >= movementPagination.totalPages
+                        movementPagination.page >=
+                          movementPagination.totalPages || movementsLoading
                       }
                       className="rounded-lg border border-stone-300 p-2 text-stone-600 hover:bg-stone-50 disabled:opacity-40"
                       aria-label="Next movement page"
