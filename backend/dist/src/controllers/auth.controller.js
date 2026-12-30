@@ -21,7 +21,7 @@ const setAuthCookie = (res, token) => {
     res.cookie(COOKIE_NAME, token, {
         httpOnly: true,
         secure: env.NODE_ENV === "production",
-        sameSite: "lax",
+        sameSite: env.NODE_ENV === "production" ? "none" : "lax",
         path: "/",
         maxAge: COOKIE_MAX_AGE,
     });
@@ -144,7 +144,7 @@ export const logout = async (_req, res) => {
     res.clearCookie(COOKIE_NAME, {
         httpOnly: true,
         secure: env.NODE_ENV === "production",
-        sameSite: "lax",
+        sameSite: env.NODE_ENV === "production" ? "none" : "lax",
         path: "/",
     });
     return res.status(200).json({
